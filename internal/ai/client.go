@@ -72,7 +72,7 @@ func (c *OpenAIClient) Summarize(ctx context.Context, req SummarizeRequest) (Sum
 		return Summary{}, errors.New("AI model is not configured")
 	}
 	if c.apiKey == "" && !isLocalURL(c.baseURL) {
-		return Summary{}, errors.New("API key missing (set GEMINI_API_KEY / GITPULSE_API_KEY / OPENAI_API_KEY)")
+		return Summary{}, errors.New("API key missing (set NEWAPI_API_KEY or GITPULSE_API_KEY)")
 	}
 
 	payload := chatCompletionRequest{

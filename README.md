@@ -33,21 +33,44 @@ go build -o git-pulse ./cmd/gitpulse
 
 ---
 
-## 配置 AI 模型（默认支持 Gemini）
+## 配置 AI 模型（默认支持 New API）
 
-`gitpulse` 默认使用 **Gemini** 的 OpenAI 兼容接口（`gemini-2.5-flash`），只需设置一个环境变量即可开箱即用：
+`gitpulse` 默认对接 **New API**（OpenAI 兼容接口，默认模型 `gemini-2.5-flash`），只需设置你的 New API 地址和令牌即可开箱即用：
 
-### 1. 使用 Gemini（推荐 / 默认）
+### 1. 使用 New API（推荐 / 默认）
 
 ```bash
-export GEMINI_API_KEY="your-gemini-api-key"
+export NEWAPI_BASE_URL="https://你的-newapi-域名"   # 写不写 /v1 都会自动兼容
+export NEWAPI_API_KEY="sk-你的-newapi-令牌"
+export NEWAPI_MODEL="gemini-2.5-flash"             # 可改为你在 New API 上配置的任意模型名
 git pulse
 ```
 
-### 2. 使用其他 OpenAI 兼容模型（OpenAI / DeepSeek / OpenRouter / 本地 Ollama）
+> 如果是本机自建的 New API（默认端口 `3000`），`NEWAPI_BASE_URL` 默认就是 `http://localhost:3000/v1`，只需设置 `NEWAPI_API_KEY` 即可。
+
+### 2. 使用配置文件（推荐长期使用）
+
+创建 `~/.config/gitpulse/config.toml`：
+
+```toml
+base_url = "https://你的-newapi-域名/v1"
+api_key = "sk-你的-newapi-令牌"
+model = "gemini-2.5-flash"
+limit = 20
+max_diff_chars = 12000
+concurrency = 3
+language = "zh-CN"
+# output_file = "./gitpulse-summary.md"
+```
+
+### 3. 其他 OpenAI 兼容模型（Gemini 直连 / OpenAI / DeepSeek / 本地 Ollama）
 
 ```bash
-# OpenAI
+# Gemini 官方直连
+export GEMINI_API_KEY="AIza..."
+git pulse
+
+# OpenAI 官方直连
 export OPENAI_API_KEY="sk-..."
 git pulse
 
@@ -61,21 +84,6 @@ git pulse
 export GITPULSE_BASE_URL="http://localhost:11434/v1"
 export GITPULSE_MODEL="qwen2.5-coder:7b"
 git pulse
-```
-
-### 3. 使用配置文件（可选）
-
-创建 `~/.config/gitpulse/config.toml`：
-
-```toml
-api_key = "your-gemini-api-key"
-base_url = "https://generativelanguage.googleapis.com/v1beta/openai"
-model = "gemini-2.5-flash"
-limit = 20
-max_diff_chars = 12000
-concurrency = 3
-language = "zh-CN"
-# output_file = "./gitpulse-summary.md"
 ```
 
 ---
