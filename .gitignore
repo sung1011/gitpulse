@@ -1,5 +1,5 @@
-gitpulse
-git-pulse
+/gitpulse
+/git-pulse
 *.db
 *.db-shm
 *.db-wal

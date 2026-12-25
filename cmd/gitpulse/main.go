@@ -1,0 +1,199 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
+
+	"github.com/sung1011/gitpulse/internal/ai"
+	"github.com/sung1011/gitpulse/internal/config"
+	"github.com/sung1011/gitpulse/internal/git"
+	"github.com/sung1011/gitpulse/internal/store"
+	"github.com/sung1011/gitpulse/internal/tui"
+	"github.com/sung1011/gitpulse/internal/worker"
+)
+
+func main() {
+	var (
+		repoFlag        = flag.String("repo", ".", "Path to Git repository")
+		limitFlag       = flag.Int("limit", 0, "Number of recent commits to display (default 20)")
+		outputFlag      = flag.String("output", "", "Local file path (.md or .json) to persist summaries")
+		configFlag      = flag.String("config", "", "Path to optional TOML config file")
+		modelFlag       = flag.String("model", "", "Override AI model name (e.g. gemini-2.5-flash)")
+		firstParentFlag = flag.Bool("first-parent", false, "Follow only the first parent commit on merges")
+		chronological   = flag.Bool("asc", false, "Sort commits oldest-first in --no-tui mode")
+		noTUI           = flag.Bool("no-tui", false, "Run once, print summaries to stdout, and exit")
+		mockAI          = flag.Bool("mock-ai", false, "Use offline mock AI summarizer (for testing/demo)")
+	)
+	flag.StringVar(outputFlag, "o", "", "Alias for --output")
+	flag.Parse()
+
+	cfg, err := config.Load(*configFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gitpulse: load config: %v\n", err)
+		os.Exit(1)
+	}
+	if *limitFlag > 0 {
+		cfg.Limit = *limitFlag
+	}
+	if *outputFlag != "" {
+		cfg.OutputFile = *outputFlag
+	}
+	if *modelFlag != "" {
+		cfg.Model = *modelFlag
+	}
+
+	absRepo, err := filepath.Abs(*repoFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gitpulse: resolve path: %v\n", err)
+		os.Exit(1)
+	}
+	repoRoot, err := git.ResolveRepoRoot(absRepo)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gitpulse: %v\n", err)
+		os.Exit(1)
+	}
+
+	st, err := store.Open(cfg.DBPath)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gitpulse: open sqlite store (%s): %v\n", cfg.DBPath, err)
+		os.Exit(1)
+	}
+	defer st.Close()
+
+	var summarizer ai.Summarizer
+	if *mockAI {
+		summarizer = &ai.MockClient{Delay: 50 * time.Millisecond}
+	} else {
+		summarizer = ai.NewOpenAIClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
+	}
+
+	pool := worker.NewPool(worker.Options{
+		RepoRoot:     repoRoot,
+		Concurrency:  cfg.Concurrency,
+		MaxDiffChars: cfg.MaxDiffChars,
+		Excludes:     cfg.ExcludePatterns,
+		Language:     cfg.Language,
+		Summarizer:   summarizer,
+		Store:        st,
+	})
+	defer pool.Close()
+
+	if *noTUI {
+		if err := runOneShot(repoRoot, cfg, *firstParentFlag, *chronological, st, pool); err != nil {
+			fmt.Fprintf(os.Stderr, "gitpulse: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	gitDir, err := git.ResolveGitDir(repoRoot)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gitpulse: %v\n", err)
+		os.Exit(1)
+	}
+	watcher, err := git.NewWatcher(gitDir, 300*time.Millisecond)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "gitpulse: start watcher: %v\n", err)
+		os.Exit(1)
+	}
+	defer watcher.Close()
+
+	model := tui.NewModel(tui.Options{
+		RepoRoot:    repoRoot,
+		Limit:       cfg.Limit,
+		FirstParent: *firstParentFlag,
+		ModelName:   summarizer.ModelName(),
+		OutputFile:  cfg.OutputFile,
+		Store:       st,
+		Pool:        pool,
+		Watcher:     watcher,
+	})
+
+	prog := tea.NewProgram(model, tea.WithAltScreen())
+	if _, err := prog.Run(); err != nil {
+		fmt.Fprintf(os.Stderr, "gitpulse: TUI error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+func runOneShot(
+	repoRoot string,
+	cfg config.Config,
+	firstParent bool,
+	asc bool,
+	st *store.Store,
+	pool *worker.Pool,
+) error {
+	branch := git.CurrentBranch(repoRoot)
+	commits, err := git.RecentCommits(repoRoot, cfg.Limit, firstParent)
+	if err != nil {
+		return err
+	}
+	if asc {
+		slices.Reverse(commits)
+	}
+
+	hashes := make([]string, len(commits))
+	for i, c := range commits {
+		hashes[i] = c.Hash
+	}
+
+	records, err := st.GetMany(repoRoot, hashes)
+	if err != nil {
+		return err
+	}
+
+	pending := 0
+	for _, c := range commits {
+		if _, ok := records[c.Hash]; ok {
+			continue
+		}
+		if pool.Submit(c) {
+			pending++
+		}
+	}
+
+	var errs []string
+	for pending > 0 {
+		res := <-pool.Results()
+		pending--
+		if res.Err != nil {
+			errs = append(errs, fmt.Sprintf("%s: %v", res.CommitHash[:min(7, len(res.CommitHash))], res.Err))
+			continue
+		}
+		records[res.CommitHash] = res.Record
+	}
+
+	fmt.Printf("GitPulse · %s (%s) — %d commits\n\n", filepath.Base(repoRoot), branch, len(commits))
+	for _, c := range commits {
+		summary := c.Subject
+		if rec, ok := records[c.Hash]; ok && rec.Brief != "" {
+			summary = rec.Brief
+		}
+		fmt.Printf("%s  %s  %-12s  %s\n",
+			c.Date.Format("2006-01-02 15:04"),
+			c.ShortHash,
+			c.Author,
+			summary,
+		)
+	}
+
+	if cfg.OutputFile != "" {
+		if err := store.ExportCommits(cfg.OutputFile, repoRoot, branch, commits, records); err != nil {
+			return fmt.Errorf("export %s: %w", cfg.OutputFile, err)
+		}
+		fmt.Printf("\nSaved to %s\n", cfg.OutputFile)
+	}
+
+	if len(errs) > 0 {
+		fmt.Fprintf(os.Stderr, "\nWarnings (%d failed):\n- %s\n", len(errs), strings.Join(errs, "\n- "))
+	}
+	return nil
+}
