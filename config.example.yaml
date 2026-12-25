@@ -36,13 +36,13 @@ language: "zh-CN"
 #   - "*.pb.go"
 #   - "generated/*"
 
-# 可选：多仓库监控列表（默认第一个为主仓，其余为副仓后台静默监控；直接写路径自动取文件夹名，name 为可选项）
+# 可选：多仓库监控列表（默认第 1 个为主仓，其余为副仓后台静默监控）
+# 默认取路径的文件夹名作为显示名；如需自定义别名，用 " as 别名" 即可
 # repos:
-#   - ~/workspace/server          # 第 1 个默认为主仓
+#   - ~/workspace/server                  # 第 1 个默认为主仓
 #   - ~/workspace/client
-#   - ~/workspace/proto
-#   - path: ~/workspace/admin     # 如需自定义显示别名，可写成对象形式
-#     name: admin-panel
+#   - ~/workspace/proto as protocol       # 自定义显示别名为 protocol
+#   - ~/workspace/admin as admin-panel
 #
 # 副仓有新提交时是否在后台提前调用 AI 总结（默认 true；设为 false 可在切过去时再总结以省 Token）
 # background_summarize: true

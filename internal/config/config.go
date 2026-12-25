@@ -18,29 +18,36 @@ const (
 )
 
 // RepoConfig defines a monitored Git repository entry in config.yaml.
-// It supports both a plain path string ("~/workspace/client") and a mapping with optional name.
+// Format: "<path>" or "<path> as <alias>" (alias is optional; defaults to folder name).
 type RepoConfig struct {
-	Name string `yaml:"name"`
-	Path string `yaml:"path"`
+	Name string
+	Path string
 }
 
-// UnmarshalYAML allows RepoConfig to be written either as a path string or as {path, name}.
-func (r *RepoConfig) UnmarshalYAML(value *yaml.Node) error {
-	if value.Kind == yaml.ScalarNode {
-		var p string
-		if err := value.Decode(&p); err != nil {
-			return err
-		}
-		r.Path = p
-		r.Name = ""
-		return nil
+// ParseRepoSpec parses "<path>" or "<path> as <alias>" into a RepoConfig.
+func ParseRepoSpec(raw string) RepoConfig {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return RepoConfig{}
 	}
-	type rawRepoConfig RepoConfig
-	var raw rawRepoConfig
+	lower := strings.ToLower(s)
+	if idx := strings.LastIndex(lower, " as "); idx > 0 {
+		pathPart := strings.TrimSpace(s[:idx])
+		namePart := strings.TrimSpace(s[idx+4:])
+		if pathPart != "" && namePart != "" {
+			return RepoConfig{Path: pathPart, Name: namePart}
+		}
+	}
+	return RepoConfig{Path: s}
+}
+
+// UnmarshalYAML decodes a single-line repo entry ("<path>" or "<path> as <alias>").
+func (r *RepoConfig) UnmarshalYAML(value *yaml.Node) error {
+	var raw string
 	if err := value.Decode(&raw); err != nil {
 		return err
 	}
-	*r = RepoConfig(raw)
+	*r = ParseRepoSpec(raw)
 	return nil
 }
 

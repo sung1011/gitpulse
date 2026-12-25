@@ -63,9 +63,8 @@ background_summarize: false
 repos:
   - ~/workspace/server
   - ~/workspace/client
-  - path: /tmp/proto
-  - path: /tmp/admin
-    name: admin-panel
+  - /tmp/proto as protocol
+  - /tmp/my projects/admin as admin-panel
 `
 	if err := os.WriteFile(yamlPath, []byte(yamlContent), 0o644); err != nil {
 		t.Fatal(err)
@@ -82,8 +81,8 @@ repos:
 	}
 	if len(cfg2.Repos) != 4 ||
 		!strings.HasSuffix(cfg2.Repos[0].Path, "/workspace/server") || cfg2.Repos[0].Name != "" ||
-		cfg2.Repos[2].Path != "/tmp/proto" || cfg2.Repos[2].Name != "" ||
-		cfg2.Repos[3].Name != "admin-panel" {
+		cfg2.Repos[2].Path != "/tmp/proto" || cfg2.Repos[2].Name != "protocol" ||
+		cfg2.Repos[3].Path != "/tmp/my projects/admin" || cfg2.Repos[3].Name != "admin-panel" {
 		t.Fatalf("unexpected repos config: %+v", cfg2.Repos)
 	}
 }
