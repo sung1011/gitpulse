@@ -12,9 +12,10 @@ import (
 	"time"
 )
 
-// Summarizer generates a structured summary for a commit.
+// Summarizer generates structured commit summaries and cross-repo Catch-Up briefings.
 type Summarizer interface {
 	Summarize(ctx context.Context, req SummarizeRequest) (Summary, error)
+	SummarizeCatchUp(ctx context.Context, req CatchUpRequest) (string, error)
 	ModelName() string
 }
 
@@ -65,28 +66,36 @@ type chatCompletionResponse struct {
 
 // Summarize sends the commit diff to the configured LLM and parses the summary.
 func (c *OpenAIClient) Summarize(ctx context.Context, req SummarizeRequest) (Summary, error) {
+	raw, err := c.chatText(ctx, BuildSystemPrompt(req.Language), BuildUserPrompt(req))
+	if err != nil {
+		return Summary{}, err
+	}
+	return ParseSummary(raw), nil
+}
+
+func (c *OpenAIClient) chatText(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
 	if c.baseURL == "" {
-		return Summary{}, errors.New("AI base_url is not configured")
+		return "", errors.New("AI base_url is not configured")
 	}
 	if c.model == "" {
-		return Summary{}, errors.New("AI model is not configured")
+		return "", errors.New("AI model is not configured")
 	}
 	if c.apiKey == "" && !isLocalURL(c.baseURL) {
-		return Summary{}, errors.New("API key missing (set NEWAPI_API_KEY or GITPULSE_API_KEY)")
+		return "", errors.New("API key missing (set NEWAPI_API_KEY or GITPULSE_API_KEY)")
 	}
 
 	payload := chatCompletionRequest{
 		Model: c.model,
 		Messages: []chatMessage{
-			{Role: "system", Content: BuildSystemPrompt(req.Language)},
-			{Role: "user", Content: BuildUserPrompt(req)},
+			{Role: "system", Content: systemPrompt},
+			{Role: "user", Content: userPrompt},
 		},
 		Temperature: 0.2,
 	}
 
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
-		return Summary{}, err
+		return "", err
 	}
 
 	endpoint := c.baseURL + "/chat/completions"
@@ -96,14 +105,14 @@ func (c *OpenAIClient) Summarize(ctx context.Context, req SummarizeRequest) (Sum
 		if attempt > 0 {
 			select {
 			case <-ctx.Done():
-				return Summary{}, ctx.Err()
+				return "", ctx.Err()
 			case <-time.After(1500 * time.Millisecond):
 			}
 		}
 
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
 		if err != nil {
-			return Summary{}, err
+			return "", err
 		}
 		httpReq.Header.Set("Content-Type", "application/json")
 		if c.apiKey != "" {
@@ -128,24 +137,24 @@ func (c *OpenAIClient) Summarize(ctx context.Context, req SummarizeRequest) (Sum
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return Summary{}, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+			return "", fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
 		}
 
 		var parsed chatCompletionResponse
 		if err := json.Unmarshal(respBytes, &parsed); err != nil {
-			return Summary{}, fmt.Errorf("decode response: %w", err)
+			return "", fmt.Errorf("decode response: %w", err)
 		}
 		if parsed.Error != nil {
-			return Summary{}, errors.New(parsed.Error.Message)
+			return "", errors.New(parsed.Error.Message)
 		}
 		if len(parsed.Choices) == 0 {
-			return Summary{}, errors.New("empty choices in AI response")
+			return "", errors.New("empty choices in AI response")
 		}
 
-		return ParseSummary(parsed.Choices[0].Message.Content), nil
+		return strings.TrimSpace(parsed.Choices[0].Message.Content), nil
 	}
 
-	return Summary{}, lastErr
+	return "", lastErr
 }
 
 func isLocalURL(u string) bool {

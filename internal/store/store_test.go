@@ -59,15 +59,21 @@ func TestJSONStorePruneAndExport(t *testing.T) {
 		t.Fatalf("Upsert recOld failed: %v", err)
 	}
 
-	// Prune to keep only rec1 (current list).
+	// Prune to keep only rec1 (current list) and persist LastViewedAt.
 	if err := st.PruneRepo("/tmp/demo", []string{rec1.CommitHash}); err != nil {
 		t.Fatalf("PruneRepo failed: %v", err)
 	}
+	if err := st.SetLastViewedAt(now); err != nil {
+		t.Fatalf("SetLastViewedAt failed: %v", err)
+	}
 
-	// Re-open from disk to verify persistence and pruning.
+	// Re-open from disk to verify persistence, pruning, and LastViewedAt.
 	st2, err := Open(storePath)
 	if err != nil {
 		t.Fatalf("Re-open failed: %v", err)
+	}
+	if !st2.LastViewedAt().Equal(now) {
+		t.Fatalf("expected LastViewedAt=%v, got %v", now, st2.LastViewedAt())
 	}
 	got, err := st2.GetMany("/tmp/demo", []string{rec1.CommitHash, recOld.CommitHash})
 	if err != nil {

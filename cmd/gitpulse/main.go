@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"os"
@@ -29,6 +30,7 @@ func main() {
 		firstParentFlag = flag.Bool("first-parent", false, "Follow only the first parent commit on merges")
 		chronological   = flag.Bool("asc", false, "Sort commits oldest-first in --no-tui mode")
 		noTUI           = flag.Bool("no-tui", false, "Run once, print summaries to stdout, and exit")
+		catchUpFlag     = flag.Bool("catchup", false, "Generate a cross-repo Catch-Up briefing since last view (or last 24h) and exit")
 		mockAI          = flag.Bool("mock-ai", false, "Use offline mock AI summarizer (for testing/demo)")
 	)
 	flag.StringVar(outputFlag, "o", "", "Alias for --output")
@@ -88,11 +90,56 @@ func main() {
 	}
 	defer st.Close()
 
+	prevLastViewed := st.LastViewedAt()
+
 	var summarizer ai.Summarizer
 	if *mockAI {
 		summarizer = &ai.MockClient{Delay: 50 * time.Millisecond}
 	} else {
 		summarizer = ai.NewOpenAIClient(cfg.BaseURL, cfg.APIKey, cfg.Model)
+	}
+
+	// Resolve all valid repos (primary + secondary).
+	type resolvedRepo struct {
+		name      string
+		root      string
+		isPrimary bool
+	}
+	seenRoots := map[string]bool{primaryRoot: true}
+	resolved := []resolvedRepo{{name: primaryName, root: primaryRoot, isPrimary: true}}
+	for _, wr := range secondaryRepos {
+		absPath, err := filepath.Abs(config.ExpandPath(wr.Path))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "gitpulse: warning: skip repo %q: %v\n", wr.Path, err)
+			continue
+		}
+		root, err := git.ResolveRepoRoot(absPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "gitpulse: warning: skip repo %q: %v\n", wr.Path, err)
+			continue
+		}
+		if seenRoots[root] {
+			continue
+		}
+		seenRoots[root] = true
+		name := strings.TrimSpace(wr.Name)
+		if name == "" {
+			name = filepath.Base(root)
+		}
+		resolved = append(resolved, resolvedRepo{name: name, root: root, isPrimary: false})
+	}
+
+	if *catchUpFlag {
+		var repoInputs []catchUpRepoInput
+		for _, rr := range resolved {
+			repoInputs = append(repoInputs, catchUpRepoInput{name: rr.name, root: rr.root})
+		}
+		if err := runCatchUpCLI(repoInputs, prevLastViewed, cfg, *firstParentFlag, st, summarizer); err != nil {
+			fmt.Fprintf(os.Stderr, "gitpulse: %v\n", err)
+			os.Exit(1)
+		}
+		_ = st.SetLastViewedAt(time.Now())
+		return
 	}
 
 	pool := worker.NewPool(worker.Options{
@@ -111,11 +158,11 @@ func main() {
 			fmt.Fprintf(os.Stderr, "gitpulse: %v\n", err)
 			os.Exit(1)
 		}
+		_ = st.SetLastViewedAt(time.Now())
 		return
 	}
 
-	// Build monitored repo targets (first repo is primary, remaining are secondary).
-	seenRoots := map[string]bool{primaryRoot: true}
+	// Build watchers for all resolved repos.
 	var watchers []*git.Watcher
 	defer func() {
 		for _, w := range watchers {
@@ -123,63 +170,35 @@ func main() {
 		}
 	}()
 
-	primaryGitDir, err := git.ResolveGitDir(primaryRoot)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "gitpulse: %v\n", err)
-		os.Exit(1)
-	}
-	primaryWatcher, err := git.NewWatcher(primaryGitDir, 300*time.Millisecond)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "gitpulse: start watcher: %v\n", err)
-		os.Exit(1)
-	}
-	watchers = append(watchers, primaryWatcher)
-
-	targets := []tui.RepoTarget{
-		{
-			Name:      primaryName,
-			Root:      primaryRoot,
-			IsPrimary: true,
-			Watcher:   primaryWatcher,
-		},
-	}
-
-	for _, wr := range secondaryRepos {
-		absPath, err := filepath.Abs(config.ExpandPath(wr.Path))
+	var targets []tui.RepoTarget
+	var primaryWatcher *git.Watcher
+	for _, rr := range resolved {
+		gitDir, err := git.ResolveGitDir(rr.root)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "gitpulse: warning: skip repo %q: %v\n", wr.Path, err)
-			continue
-		}
-		root, err := git.ResolveRepoRoot(absPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "gitpulse: warning: skip repo %q: %v\n", wr.Path, err)
-			continue
-		}
-		if seenRoots[root] {
-			continue
-		}
-		seenRoots[root] = true
-
-		gitDir, err := git.ResolveGitDir(root)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "gitpulse: warning: skip repo %q: %v\n", wr.Path, err)
+			if rr.isPrimary {
+				fmt.Fprintf(os.Stderr, "gitpulse: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Fprintf(os.Stderr, "gitpulse: warning: skip repo %q: %v\n", rr.root, err)
 			continue
 		}
 		w, err := git.NewWatcher(gitDir, 300*time.Millisecond)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "gitpulse: warning: watcher failed for %q: %v\n", wr.Path, err)
+			if rr.isPrimary {
+				fmt.Fprintf(os.Stderr, "gitpulse: start watcher: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Fprintf(os.Stderr, "gitpulse: warning: watcher failed for %q: %v\n", rr.root, err)
 			continue
 		}
 		watchers = append(watchers, w)
-
-		name := strings.TrimSpace(wr.Name)
-		if name == "" {
-			name = filepath.Base(root)
+		if rr.isPrimary {
+			primaryWatcher = w
 		}
 		targets = append(targets, tui.RepoTarget{
-			Name:      name,
-			Root:      root,
-			IsPrimary: false,
+			Name:      rr.name,
+			Root:      rr.root,
+			IsPrimary: rr.isPrimary,
 			Watcher:   w,
 		})
 	}
@@ -190,10 +209,13 @@ func main() {
 		Repos:               targets,
 		BackgroundSummarize: cfg.ShouldBackgroundSummarize(),
 		FetchInterval:       time.Duration(cfg.FetchInterval()) * time.Second,
+		PrevLastViewed:      prevLastViewed,
+		Language:            cfg.Language,
 		Limit:               cfg.Limit,
 		FirstParent:         *firstParentFlag,
 		ModelName:           summarizer.ModelName(),
 		OutputFile:          cfg.OutputFile,
+		Summarizer:          summarizer,
 		Store:               st,
 		Pool:                pool,
 	})
@@ -203,6 +225,104 @@ func main() {
 		fmt.Fprintf(os.Stderr, "gitpulse: TUI error: %v\n", err)
 		os.Exit(1)
 	}
+	// Persist last viewed timestamp on clean exit so next launch auto-catches up on newer commits.
+	_ = st.SetLastViewedAt(time.Now())
+}
+
+type catchUpRepoInput struct {
+	name string
+	root string
+}
+
+func runCatchUpCLI(
+	repos []catchUpRepoInput,
+	prevLastViewed time.Time,
+	cfg config.Config,
+	firstParent bool,
+	st *store.Store,
+	summarizer ai.Summarizer,
+) error {
+	collectSince := func(since time.Time) []ai.CatchUpCommit {
+		var out []ai.CatchUpCommit
+		for _, rr := range repos {
+			commits, err := git.RecentCommits(rr.root, cfg.Limit, firstParent)
+			if err != nil {
+				continue
+			}
+			hashes := make([]string, len(commits))
+			for i, c := range commits {
+				hashes[i] = c.Hash
+			}
+			cached, _ := st.GetMany(rr.root, hashes)
+			for _, c := range commits {
+				if !c.Date.After(since) {
+					continue
+				}
+				entry := ai.CatchUpCommit{
+					RepoName:  rr.name,
+					ShortHash: c.ShortHash,
+					Author:    c.Author,
+					Date:      c.Date,
+					Subject:   c.Subject,
+				}
+				if rec, ok := cached[c.Hash]; ok {
+					entry.ChangeType = rec.ChangeType
+					entry.RiskLevel = rec.RiskLevel
+					entry.RiskReason = rec.RiskReason
+					entry.Brief = rec.Brief
+				}
+				out = append(out, entry)
+			}
+		}
+		slices.SortFunc(out, func(a, b ai.CatchUpCommit) int {
+			if a.Date.After(b.Date) {
+				return -1
+			}
+			if a.Date.Before(b.Date) {
+				return 1
+			}
+			return 0
+		})
+		return out
+	}
+
+	since := prevLastViewed
+	var commits []ai.CatchUpCommit
+	if !since.IsZero() {
+		commits = collectSince(since)
+	}
+	if len(commits) == 0 {
+		since = time.Now().Add(-24 * time.Hour)
+		commits = collectSince(since)
+	}
+	if len(commits) == 0 {
+		fmt.Println("上次查看后及最近 24 小时内所有监控仓库均无新提交。")
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	briefing, err := summarizer.SummarizeCatchUp(ctx, ai.CatchUpRequest{
+		Since:    since,
+		Commits:  commits,
+		Language: cfg.Language,
+	})
+	if err != nil {
+		return fmt.Errorf("catchup summarize: %w", err)
+	}
+
+	header := fmt.Sprintf("# GitPulse Catch-Up 简报（自 %s 起，共 %d 条新提交）\n\n",
+		since.Format("2006-01-02 15:04"), len(commits))
+	full := header + briefing + "\n"
+	fmt.Print(full)
+
+	if cfg.OutputFile != "" {
+		if err := os.WriteFile(cfg.OutputFile, []byte(full), 0o644); err != nil {
+			return fmt.Errorf("write catchup output: %w", err)
+		}
+		fmt.Printf("\nSaved to %s\n", cfg.OutputFile)
+	}
+	return nil
 }
 
 func runOneShot(

@@ -28,14 +28,16 @@ type Record struct {
 }
 
 type jsonDiskFile struct {
-	Repos map[string]map[string]Record `json:"repos"`
+	LastViewedAt time.Time                    `json:"last_viewed_at,omitempty"`
+	Repos        map[string]map[string]Record `json:"repos"`
 }
 
 // Store persists commit summaries in a local JSON file, keeping only the current commit list per repo.
 type Store struct {
-	path string
-	mu   sync.RWMutex
-	data map[string]map[string]Record
+	path         string
+	mu           sync.RWMutex
+	lastViewedAt time.Time
+	data         map[string]map[string]Record
 }
 
 // Open loads (or initializes) the JSON store at storePath.
@@ -64,10 +66,26 @@ func Open(storePath string) (*Store, error) {
 	if err := json.Unmarshal(raw, &disk); err != nil {
 		return nil, fmt.Errorf("decode json store: %w", err)
 	}
+	s.lastViewedAt = disk.LastViewedAt
 	if disk.Repos != nil {
 		s.data = disk.Repos
 	}
 	return s, nil
+}
+
+// LastViewedAt returns the timestamp of the user's previous session.
+func (s *Store) LastViewedAt() time.Time {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.lastViewedAt
+}
+
+// SetLastViewedAt updates and persists the last viewed timestamp.
+func (s *Store) SetLastViewedAt(t time.Time) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.lastViewedAt = t
+	return s.saveLocked()
 }
 
 // Close satisfies the store lifecycle interface.
@@ -165,7 +183,10 @@ func (s *Store) saveLocked() error {
 		}
 	}
 
-	payload, err := json.MarshalIndent(jsonDiskFile{Repos: s.data}, "", "  ")
+	payload, err := json.MarshalIndent(jsonDiskFile{
+		LastViewedAt: s.lastViewedAt,
+		Repos:        s.data,
+	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal json store: %w", err)
 	}

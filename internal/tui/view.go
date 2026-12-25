@@ -7,11 +7,9 @@ import (
 	"time"
 
 	"github.com/charmbracelet/lipgloss"
-
-	"github.com/sung1011/gitpulse/internal/git"
 )
 
-// View renders the Repo Picker modal, fullscreen commit diff, or the primary commit list dashboard.
+// View renders modals (help / Catch-Up / Repo Picker), fullscreen diff, or the commit list dashboard.
 func (m Model) View() string {
 	w := m.width
 	if w < 60 {
@@ -24,6 +22,9 @@ func (m Model) View() string {
 
 	if m.helpMode {
 		return m.renderHelpModal(w, h)
+	}
+	if m.catchUpMode {
+		return m.renderCatchUpModal(w, h)
 	}
 	if m.pickerMode {
 		return m.renderRepoPicker(w, h)
@@ -42,24 +43,32 @@ func (m Model) View() string {
 	// 1. Header bar.
 	sections = append(sections, m.renderHeader(r, w))
 
-	// 2. Multi-repo Tab bar (hidden in single-repo mode).
+	// 2. Multi-repo Tab bar with virtual "0 All" tab (hidden in single-repo mode).
 	extraBarHeight := 0
 	if len(m.repos) > 1 {
 		extraBarHeight++
 		sections = append(sections, m.renderTabBar(w))
 	}
 
-	// 3. Remote update banner when active repo is pulling or behind upstream.
-	if r.Pulling || r.Remote.Behind > 0 {
+	// 3. Remote update banner when active repo (or any repo on All tab) is pulling or behind upstream.
+	if m.isAllTab() {
+		if totalBehind := m.totalRemoteBehind(); totalBehind > 0 {
+			extraBarHeight++
+			sections = append(sections, remoteBannerStyle.Width(w).Render(
+				fmt.Sprintf("↓ 跨仓检测到 %d 个远端新提交尚未拉取  —  切到对应 Tab 按 P 执行 git pull，按 F 刷新", totalBehind),
+			))
+		}
+	} else if r.Pulling || r.Remote.Behind > 0 {
 		extraBarHeight++
 		sections = append(sections, m.renderRemoteBanner(r, w))
 	}
 
 	// 4. Optional search / filter bar.
-	visible := m.visibleCommits()
+	visible := m.visibleItems()
+	totalCount := len(m.allItems())
 	if m.searching || m.filterQuery != "" {
 		extraBarHeight++
-		countBadge := badgeDimStyle.Render(fmt.Sprintf(" (%d/%d)", len(visible), len(r.Commits)))
+		countBadge := badgeDimStyle.Render(fmt.Sprintf(" (%d/%d)", len(visible), totalCount))
 		if m.searching {
 			sections = append(sections, searchBarStyle.Width(w).Render(m.searchInput.View()+countBadge))
 		} else {
@@ -76,8 +85,8 @@ func (m Model) View() string {
 		listHeight = 4
 	}
 
-	sections = append(sections, m.renderList(r, visible, w, listHeight))
-	sections = append(sections, m.renderDetail(r, visible, w, detailHeight))
+	sections = append(sections, m.renderList(visible, w, listHeight))
+	sections = append(sections, m.renderDetail(visible, w, detailHeight))
 
 	// 6. Status line & footer.
 	sections = append(sections, m.renderStatusLine())
@@ -88,12 +97,20 @@ func (m Model) View() string {
 	}
 	multiHint := ""
 	if len(m.repos) > 1 {
-		multiHint = " • Tab/1-9 切仓"
+		multiHint = " • 0/Tab 切仓"
 	}
-	footer := fmt.Sprintf("j/k 翻页 • Enter Diff • / 搜索 • y 复制 • P 拉取 • F 查远端 • r/R 重总结%s • %s • ? 帮助 • q 退出", multiHint, exportHint)
+	footer := fmt.Sprintf("j/k 翻页 • Enter Diff • / 搜索 • c 简报 • P 拉取 • r/R 重总结%s • %s • ? 帮助 • q 退出", multiHint, exportHint)
 	sections = append(sections, footerStyle.Render(footer))
 
 	return strings.Join(sections, "\n")
+}
+
+func (m Model) totalRemoteBehind() int {
+	sum := 0
+	for _, r := range m.repos {
+		sum += r.Remote.Behind
+	}
+	return sum
 }
 
 func (m Model) renderRemoteBanner(r *repoState, width int) string {
@@ -113,19 +130,27 @@ func (m Model) renderHeader(r *repoState, width int) string {
 	if m.chronological {
 		orderTag = "最早"
 	}
+	title := fmt.Sprintf("%s (%s)", r.Name, r.Branch)
 	remoteTag := ""
-	if r.Pulling {
-		remoteTag = " | ⟳ PULLING"
-	} else if r.Remote.Behind > 0 {
-		remoteTag = fmt.Sprintf(" | ↓%d 待拉取", r.Remote.Behind)
+	if m.isAllTab() {
+		title = fmt.Sprintf("All · 跨仓时间轴 (%d repos)", len(m.repos))
+		if b := m.totalRemoteBehind(); b > 0 {
+			remoteTag = fmt.Sprintf(" | ↓%d 待拉取", b)
+		}
+	} else {
+		if r.Pulling {
+			remoteTag = " | ⟳ PULLING"
+		} else if r.Remote.Behind > 0 {
+			remoteTag = fmt.Sprintf(" | ↓%d 待拉取", r.Remote.Behind)
+		}
 	}
 	avail := width - 2
 
 	candidates := []string{
-		fmt.Sprintf("GitPulse · %s (%s) | %s | %s | %s%s", r.Name, r.Branch, m.opts.ModelName, orderTag, badgeLiveStyle.Render("● LIVE"), remoteTag),
-		fmt.Sprintf("GitPulse · %s (%s) | %s | %s%s", r.Name, r.Branch, m.opts.ModelName, badgeLiveStyle.Render("● LIVE"), remoteTag),
-		fmt.Sprintf("GitPulse · %s (%s) | %s%s", r.Name, r.Branch, badgeLiveStyle.Render("● LIVE"), remoteTag),
-		fmt.Sprintf("%s (%s)%s", r.Name, r.Branch, remoteTag),
+		fmt.Sprintf("GitPulse · %s | %s | %s | %s%s", title, m.opts.ModelName, orderTag, badgeLiveStyle.Render("● LIVE"), remoteTag),
+		fmt.Sprintf("GitPulse · %s | %s | %s%s", title, m.opts.ModelName, badgeLiveStyle.Render("● LIVE"), remoteTag),
+		fmt.Sprintf("GitPulse · %s | %s%s", title, badgeLiveStyle.Render("● LIVE"), remoteTag),
+		fmt.Sprintf("%s%s", title, remoteTag),
 	}
 
 	left := candidates[len(candidates)-1]
@@ -141,6 +166,17 @@ func (m Model) renderHeader(r *repoState, width int) string {
 func (m Model) renderTabBar(width int) string {
 	var tabs []string
 	usedW := 2 // tabBarStyle horizontal padding
+
+	// Virtual "0 All" tab at the left.
+	var allTab string
+	if m.isAllTab() {
+		allTab = activeTabStyle.Render("0 All")
+	} else {
+		allTab = inactiveTabStyle.Render("0 All")
+	}
+	tabs = append(tabs, allTab)
+	usedW += lipgloss.Width(allTab) + 1
+
 	for i, r := range m.repos {
 		num := ""
 		if i < 9 {
@@ -167,7 +203,7 @@ func (m Model) renderTabBar(width int) string {
 			rendered = inactiveTabStyle.Render(fmt.Sprintf("%s%s", num, r.Name))
 		}
 		tabW := lipgloss.Width(rendered) + 1
-		if usedW+tabW > width-4 && len(tabs) > 0 && i > m.activeIdx {
+		if usedW+tabW > width-4 && len(tabs) > 1 && i > m.activeIdx {
 			tabs = append(tabs, badgeDimStyle.Render(fmt.Sprintf("+%d", len(m.repos)-i)))
 			break
 		}
@@ -175,6 +211,46 @@ func (m Model) renderTabBar(width int) string {
 		usedW += tabW
 	}
 	return tabBarStyle.Width(width).Render(strings.Join(tabs, " "))
+}
+
+func (m Model) renderCatchUpModal(width, height int) string {
+	boxW := min(width-8, 86)
+	if boxW < 52 {
+		boxW = 52
+	}
+	innerW := boxW - 6
+
+	title := fmt.Sprintf("☀ Catch-Up 简报 · 自 %s 起共 %d 条新提交",
+		m.catchUpSince.Format("01-02 15:04"), m.catchUpCount)
+
+	var lines []string
+	lines = append(lines, pickerTitleStyle.Render(title))
+	lines = append(lines, badgeDimStyle.Render(strings.Repeat("─", innerW)))
+	lines = append(lines, m.catchUpViewport.View())
+	lines = append(lines, "")
+
+	status := ""
+	if m.statusMsg != "" {
+		status = m.renderStatusLine() + "\n"
+	}
+	footer := fmt.Sprintf("↑/↓ j/k 滚动  •  y 复制简报  •  Esc / c / Enter 关闭")
+	lines = append(lines, status+footerStyle.Render(footer))
+
+	box := pickerBoxStyle.Width(boxW).Render(strings.Join(lines, "\n"))
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+}
+
+func (m Model) buildCatchUpBody() string {
+	if m.catchUpLoading {
+		return "\n  " + pendingIconStyle.Render(fmt.Sprintf("%s 正在汇总 %d 条新提交生成 Catch-Up 简报…", m.spinner.View(), m.catchUpCount))
+	}
+	if m.catchUpErr != "" {
+		return "\n  " + errIconStyle.Render("生成 Catch-Up 简报失败: "+m.catchUpErr)
+	}
+	if strings.TrimSpace(m.catchUpContent) == "" {
+		return "\n  " + badgeDimStyle.Render("暂无简报内容")
+	}
+	return m.catchUpContent
 }
 
 func (m Model) renderRepoPicker(width, height int) string {
@@ -266,7 +342,7 @@ func (m Model) renderRepoPicker(width, height int) string {
 
 	lines = append(lines, "")
 	primaryName := m.repos[0].Name
-	lines = append(lines, footerStyle.Render(fmt.Sprintf("↑/↓ j/k 选择  •  Enter 切换  •  1 秒回 %s  •  ? 帮助  •  Esc/p 关闭", primaryName)))
+	lines = append(lines, footerStyle.Render(fmt.Sprintf("↑/↓ j/k 选择  •  Enter 切换  •  0 All时间轴  •  1 回 %s  •  ? 帮助  •  Esc 关闭", primaryName)))
 
 	box := pickerBoxStyle.Width(boxW).Render(strings.Join(lines, "\n"))
 	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
@@ -282,12 +358,20 @@ func (m Model) renderHelpModal(width, height int) string {
 	var items []helpItem
 
 	switch {
+	case m.catchUpMode:
+		title = "快捷键帮助 · Catch-Up 跨仓简报"
+		items = []helpItem{
+			{"↑ / ↓  或  j / k", "上下滚动简报内容"},
+			{"g / G", "跳到顶部 / 底部"},
+			{"y", "一键复制简报到剪贴板"},
+			{"Esc / c / Enter / q", "关闭简报并返回主列表"},
+		}
 	case m.pickerMode:
 		title = "快捷键帮助 · 仓库切换浮层"
 		items = []helpItem{
 			{"↑ / ↓  或  j / k", "上下选择监控仓库"},
 			{"Enter", "切换到当前选中的仓库并清零未读"},
-			{"1", "一键秒回主仓"},
+			{"0 / 1", "切到 0 All 全局时间轴 / 一键回主仓"},
 			{"Esc / p / q", "关闭选仓浮层，返回当前仓库"},
 			{"?", "打开 / 关闭本帮助窗口"},
 		}
@@ -309,9 +393,10 @@ func (m Model) renderHelpModal(width, height int) string {
 			{"u / d", "上下半页翻页"},
 			{"g / G", "跳到列表顶部 / 底部"},
 			{"Enter", "展开全屏详情页（完整文件清单 + 彩色 Diff）"},
-			{"/", "实时模糊搜索（摘要 / 原始消息 / 作者 / 类型 / 风险）"},
+			{"/", "实时模糊搜索（仓库 / 摘要 / 原始消息 / 作者 / 类型 / 风险）"},
 			{"Esc", "清除当前搜索过滤条件"},
 			{"y", "一键复制当前 commit 的 AI 摘要到剪贴板"},
+			{"c", "打开 Catch-Up 跨仓简报（上次查看后或最近 24 小时）"},
 			{"s", "切换时间顺序（最新在前 ↔ 最早在前）"},
 			{"f", "切换是否仅看主干（--first-parent）"},
 			{"r / R", "重新总结当前 commit / 重新总结列表全部 commit"},
@@ -321,6 +406,7 @@ func (m Model) renderHelpModal(width, height int) string {
 		}
 		if len(m.repos) > 1 {
 			items = append(items,
+				helpItem{"0", "切换到 0 All 跨仓全局时间轴"},
 				helpItem{"Tab / Shift+Tab", "切换下一个 / 上一个仓库标签页（也支持 ] / [）"},
 				helpItem{"1 ~ 9", "直接跳转到对应序号的仓库标签页"},
 				helpItem{"n", "一键直达下一个有未读更新的仓库（高风险优先）"},
@@ -333,7 +419,7 @@ func (m Model) renderHelpModal(width, height int) string {
 		)
 	}
 
-	boxW := min(width-6, 76)
+	boxW := min(width-6, 78)
 	if boxW < 52 {
 		boxW = 52
 	}
@@ -388,30 +474,37 @@ func (m Model) renderStatusLine() string {
 	return " " + statusSuccessStyle.Render("• "+m.statusMsg)
 }
 
-func (m Model) renderList(r *repoState, visible []git.Commit, width, maxRows int) string {
-	if len(r.Commits) == 0 {
+func (m Model) renderList(visible []listItem, width, maxRows int) string {
+	if len(m.allItems()) == 0 {
 		return normalRowStyle.Render("\n  （当前仓库暂无 commit，提交或拉取新 commit 后将自动刷新）\n")
 	}
 	if len(visible) == 0 {
 		return normalRowStyle.Render(fmt.Sprintf("\n  （没有匹配 %q 的 commit，按 Esc 清除过滤）\n", m.filterQuery))
 	}
 
-	// Determine visible slice around cursor.
 	start := 0
 	if m.cursor >= maxRows {
 		start = m.cursor - maxRows + 1
 	}
 	end := min(len(visible), start+maxRows)
 
-	// Column widths: icon(2) + time(11) + hash(7) + author(10) + type(8) + gaps(10) = 48
-	summaryWidth := width - 50
-	if summaryWidth < 16 {
-		summaryWidth = 16
+	isAll := m.isAllTab()
+	repoColW := 0
+	if isAll {
+		repoColW = 11 // "[repoName] "
+	}
+
+	// Column widths: icon(2) + time(11) + repoColW + hash(7) + author(10) + type(8) + gaps(10) = 48 + repoColW
+	summaryWidth := width - 50 - repoColW
+	if summaryWidth < 14 {
+		summaryWidth = 14
 	}
 
 	var rows []string
 	for i := start; i < end; i++ {
-		c := visible[i]
+		item := visible[i]
+		r := m.repoAt(item.repoIdx)
+		c := item.commit
 		isSelected := i == m.cursor
 
 		icon := okIconStyle.Render("✓")
@@ -437,6 +530,14 @@ func (m Model) renderList(r *repoState, visible []git.Commit, width, maxRows int
 		hashCol := padOrTruncate(c.ShortHash, 7)
 		authorCol := padOrTruncate(c.Author, 10)
 
+		repoPlain := ""
+		repoStyled := ""
+		if isAll {
+			tag := padOrTruncate("["+r.Name+"]", 10)
+			repoPlain = tag + " "
+			repoStyled = sectionTitleStyle.Render(tag) + " "
+		}
+
 		riskPrefixPlain := ""
 		riskPrefixStyled := ""
 		switch riskLevel {
@@ -459,12 +560,13 @@ func (m Model) renderList(r *repoState, visible []git.Commit, width, maxRows int
 			if changeType == "" {
 				typeColPlain = padOrTruncate("-", 8)
 			}
-			plain := fmt.Sprintf(" %s %s  %s  %s  %s  %s%s", "▶", timeCol, hashCol, authorCol, typeColPlain, riskPrefixPlain, sumCol)
+			plain := fmt.Sprintf(" %s %s  %s%s  %s  %s  %s%s", "▶", timeCol, repoPlain, hashCol, authorCol, typeColPlain, riskPrefixPlain, sumCol)
 			rows = append(rows, selectedRowStyle.Width(width).Render(plain))
 		} else {
-			line := fmt.Sprintf(" %s %s  %s  %s  %s  %s%s",
+			line := fmt.Sprintf(" %s %s  %s%s  %s  %s  %s%s",
 				icon,
 				timeStyle.Render(timeCol),
+				repoStyled,
 				hashStyle.Render(hashCol),
 				authorStyle.Render(authorCol),
 				renderTypeBadge(changeType),
@@ -475,7 +577,6 @@ func (m Model) renderList(r *repoState, visible []git.Commit, width, maxRows int
 		}
 	}
 
-	// Pad remaining rows so layout stays stable.
 	for len(rows) < maxRows {
 		rows = append(rows, "")
 	}
@@ -483,7 +584,7 @@ func (m Model) renderList(r *repoState, visible []git.Commit, width, maxRows int
 	return strings.Join(rows, "\n")
 }
 
-func (m Model) renderDetail(r *repoState, visible []git.Commit, width, maxHeight int) string {
+func (m Model) renderDetail(visible []listItem, width, maxHeight int) string {
 	innerWidth := width - 4
 	if innerWidth < 40 {
 		innerWidth = 40
@@ -493,12 +594,19 @@ func (m Model) renderDetail(r *repoState, visible []git.Commit, width, maxHeight
 		return detailBoxStyle.Width(width - 2).Render("暂无选中提交")
 	}
 
-	c := visible[m.cursor]
+	item := visible[m.cursor]
+	r := m.repoAt(item.repoIdx)
+	c := item.commit
 	var lines []string
 
+	repoPrefix := ""
+	if m.isAllTab() && r != nil {
+		repoPrefix = "[" + r.Name + "] "
+	}
+
 	lines = append(lines, fmt.Sprintf("%s %s  %s",
-		sectionTitleStyle.Render(c.ShortHash),
-		padOrTruncate(c.Subject, innerWidth-24),
+		sectionTitleStyle.Render(repoPrefix+c.ShortHash),
+		padOrTruncate(c.Subject, innerWidth-24-len(repoPrefix)),
 		badgeDimStyle.Render(c.Date.Format("2006-01-02 15:04")),
 	))
 
@@ -530,7 +638,6 @@ func (m Model) renderDetail(r *repoState, visible []git.Commit, width, maxHeight
 		lines = append(lines, badgeDimStyle.Render("尚未生成 AI 总结（按 r 触发生成，按 Enter 查看完整 Diff）"))
 	}
 
-	// Trim to fit detail box height.
 	maxContentLines := maxHeight - 2
 	if maxContentLines < 3 {
 		maxContentLines = 3
@@ -547,7 +654,7 @@ func (m Model) renderDetail(r *repoState, visible []git.Commit, width, maxHeight
 
 func (m Model) renderFullscreenDetail(width int) string {
 	c := m.detailCommit
-	r := m.activeRepo()
+	r := m.repoAt(m.detailRepoIdx)
 	repoName := ""
 	if r != nil {
 		repoName = r.Name + " · "
@@ -572,7 +679,7 @@ func (m Model) renderFullscreenDetail(width int) string {
 
 func (m Model) buildFullDetailContent() string {
 	c := m.detailCommit
-	r := m.activeRepo()
+	r := m.repoAt(m.detailRepoIdx)
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "%s %s\n", sectionTitleStyle.Render("Commit:"), c.Hash)

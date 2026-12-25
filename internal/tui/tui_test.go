@@ -7,6 +7,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/sung1011/gitpulse/internal/ai"
 	"github.com/sung1011/gitpulse/internal/git"
 	"github.com/sung1011/gitpulse/internal/store"
 )
@@ -308,5 +309,63 @@ func TestRemoteBehindBannerAndPull(t *testing.T) {
 	if m.activeRepo().Pulling || m.activeRepo().Remote.Behind != 0 {
 		t.Fatalf("expected Pulling=false and Behind=0 after pull result, pulling=%v behind=%d",
 			m.activeRepo().Pulling, m.activeRepo().Remote.Behind)
+	}
+}
+
+func TestAllTabGlobalTimelineAndCatchUp(t *testing.T) {
+	now := time.Now()
+	prev := now.Add(-30 * time.Minute)
+	m := NewModel(Options{
+		Repos: []RepoTarget{
+			{Name: "server", Root: "/tmp/server", IsPrimary: true},
+			{Name: "client", Root: "/tmp/client", IsPrimary: false},
+			{Name: "proto", Root: "/tmp/proto", IsPrimary: false},
+		},
+		PrevLastViewed: prev,
+		Summarizer:     &ai.MockClient{},
+		ModelName:      "mock-ai",
+		Limit:          20,
+	})
+
+	m.repos[0].Commits = []git.Commit{{Hash: "s1", ShortHash: "s1", Author: "Alice", Date: now.Add(-10 * time.Minute), Subject: "feat: server api"}}
+	m.repos[0].Initialized = true
+	m.repos[1].Commits = []git.Commit{{Hash: "c1", ShortHash: "c1", Author: "Bob", Date: now.Add(-2 * time.Hour), Subject: "fix: old client"}}
+	m.repos[1].Initialized = true
+	m.repos[2].Commits = []git.Commit{{Hash: "p1", ShortHash: "p1", Author: "Carol", Date: now.Add(-2 * time.Minute), Subject: "feat: proto breaking"}}
+	m.repos[2].Records["p1"] = store.Record{CommitHash: "p1", ShortHash: "p1", ChangeType: "feat", RiskLevel: "high", Brief: "修改协议结构"}
+	m.repos[2].Initialized = true
+
+	// 1. Switch to 0 All global timeline via '0' key.
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("0")})
+	m = updated.(Model)
+	if !m.isAllTab() {
+		t.Fatal("expected '0' to switch to 0 All tab")
+	}
+	items := m.visibleItems()
+	if len(items) != 3 || items[0].commit.ShortHash != "p1" || items[1].commit.ShortHash != "s1" || items[2].commit.ShortHash != "c1" {
+		t.Fatalf("expected merged chronological order p1, s1, c1; got %+v", items)
+	}
+	view := m.View()
+	if !strings.Contains(view, "0 All") || !strings.Contains(view, "[proto]") || !strings.Contains(view, "[server]") {
+		t.Fatalf("expected 0 All tab and repo badges in view, got:\n%s", view)
+	}
+
+	// 2. Auto Catch-Up triggers for commits newer than PrevLastViewed (p1 & s1 = 2 commits).
+	cmd := m.maybeAutoTriggerCatchUp()
+	if !m.catchUpMode || m.catchUpCount != 2 || cmd == nil {
+		t.Fatalf("expected auto catch-up with 2 commits, mode=%v count=%d cmd=%v", m.catchUpMode, m.catchUpCount, cmd != nil)
+	}
+	resMsg := cmd()
+	updated, _ = m.Update(resMsg)
+	m = updated.(Model)
+	if m.catchUpLoading || !strings.Contains(m.catchUpContent, "[proto]") || !strings.Contains(m.catchUpContent, "[server]") {
+		t.Fatalf("expected generated catch-up briefing content, loading=%v content=%q", m.catchUpLoading, m.catchUpContent)
+	}
+
+	// Esc closes Catch-Up modal.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+	if m.catchUpMode {
+		t.Fatal("expected Esc to close catchUpMode")
 	}
 }
