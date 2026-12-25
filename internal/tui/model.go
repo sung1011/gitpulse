@@ -18,35 +18,62 @@ import (
 	"github.com/sung1011/gitpulse/internal/worker"
 )
 
-// Options holds dependencies and initial settings for the TUI.
-type Options struct {
-	RepoRoot    string
-	Limit       int
-	FirstParent bool
-	ModelName   string
-	OutputFile  string
-	Store       *store.Store
-	Pool        *worker.Pool
-	Watcher     *git.Watcher
+// RepoTarget describes a single repository monitored by the TUI.
+type RepoTarget struct {
+	Name      string
+	Root      string
+	IsPrimary bool
+	Watcher   *git.Watcher
 }
 
-type gitChangedMsg struct{}
+// Options holds dependencies and initial settings for the TUI.
+type Options struct {
+	RepoRoot            string
+	Watcher             *git.Watcher
+	Repos               []RepoTarget
+	BackgroundSummarize bool
+	Limit               int
+	FirstParent         bool
+	ModelName           string
+	OutputFile          string
+	Store               *store.Store
+	Pool                *worker.Pool
+}
+
+type repoState struct {
+	Name           string
+	Root           string
+	IsPrimary      bool
+	Branch         string
+	Commits        []git.Commit
+	Records        map[string]store.Record
+	Pending        map[string]bool
+	Errors         map[string]string
+	Watcher        *git.Watcher
+	SeenHashes     map[string]bool
+	Initialized    bool
+	UnreadCount    int
+	UnreadHighRisk bool
+	LastUpdated    time.Time
+}
+
+type gitChangedMsg struct {
+	repoIdx int
+}
 type workerResultMsg worker.Result
 type fullDiffLoadedMsg struct {
-	hash string
-	diff git.CommitDiff
-	err  error
+	repoRoot string
+	hash     string
+	diff     git.CommitDiff
+	err      error
 }
 
 // Model is the Bubble Tea state machine for gitpulse.
 type Model struct {
 	opts Options
 
-	branch        string
-	commits       []git.Commit
-	records       map[string]store.Record
-	pending       map[string]bool
-	errors        map[string]string
+	repos         []*repoState
+	activeIdx     int
 	cursor        int
 	chronological bool // false = newest first (default), true = oldest first
 	firstParent   bool
@@ -55,6 +82,10 @@ type Model struct {
 	searching   bool
 	searchInput textinput.Model
 	filterQuery string
+
+	// Repo picker modal state.
+	pickerMode   bool
+	pickerCursor int
 
 	// Fullscreen detail & colored diff viewport state.
 	detailMode     bool
@@ -69,28 +100,68 @@ type Model struct {
 	spinner   spinner.Model
 	statusMsg string
 	statusErr bool
-	lastSync  time.Time
 }
 
-// NewModel creates an initialized TUI model.
+// NewModel creates an initialized TUI model supporting one or multiple repos.
 func NewModel(opts Options) Model {
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
 	sp.Style = pendingIconStyle
 
 	ti := textinput.New()
-	ti.Placeholder = "输入关键词或作者名（支持空格多条件，Enter 确认，Esc 清除）"
+	ti.Placeholder = "输入关键词、作者、类型或风险（空格多条件，Enter 确认，Esc 清除）"
 	ti.Prompt = "/ "
 	ti.CharLimit = 128
 
 	vp := viewport.New(96, 24)
 
+	targets := opts.Repos
+	if len(targets) == 0 && opts.RepoRoot != "" {
+		targets = []RepoTarget{
+			{
+				Name:      filepath.Base(opts.RepoRoot),
+				Root:      opts.RepoRoot,
+				IsPrimary: true,
+				Watcher:   opts.Watcher,
+			},
+		}
+	}
+
+	repos := make([]*repoState, 0, len(targets))
+	for i, t := range targets {
+		name := strings.TrimSpace(t.Name)
+		if name == "" {
+			name = filepath.Base(t.Root)
+		}
+		repos = append(repos, &repoState{
+			Name:       name,
+			Root:       t.Root,
+			IsPrimary:  t.IsPrimary || i == 0,
+			Branch:     git.CurrentBranch(t.Root),
+			Records:    make(map[string]store.Record),
+			Pending:    make(map[string]bool),
+			Errors:     make(map[string]string),
+			Watcher:    t.Watcher,
+			SeenHashes: make(map[string]bool),
+		})
+	}
+	if len(repos) == 0 {
+		repos = append(repos, &repoState{
+			Name:       "repo",
+			Root:       ".",
+			IsPrimary:  true,
+			Branch:     "unknown",
+			Records:    make(map[string]store.Record),
+			Pending:    make(map[string]bool),
+			Errors:     make(map[string]string),
+			SeenHashes: make(map[string]bool),
+		})
+	}
+
 	return Model{
 		opts:           opts,
-		branch:         git.CurrentBranch(opts.RepoRoot),
-		records:        make(map[string]store.Record),
-		pending:        make(map[string]bool),
-		errors:         make(map[string]string),
+		repos:          repos,
+		activeIdx:      0,
 		firstParent:    opts.FirstParent,
 		searchInput:    ti,
 		detailViewport: vp,
@@ -100,19 +171,41 @@ func NewModel(opts Options) Model {
 	}
 }
 
+func (m Model) activeRepo() *repoState {
+	if len(m.repos) == 0 {
+		return nil
+	}
+	if m.activeIdx < 0 || m.activeIdx >= len(m.repos) {
+		return m.repos[0]
+	}
+	return m.repos[m.activeIdx]
+}
+
+func (m Model) findRepoByRoot(root string) (int, *repoState) {
+	for i, r := range m.repos {
+		if r.Root == root {
+			return i, r
+		}
+	}
+	return 0, m.activeRepo()
+}
+
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{
 		m.spinner.Tick,
-		func() tea.Msg { return gitChangedMsg{} },
 		waitForWorker(m.opts.Pool),
 	}
-	if m.opts.Watcher != nil {
-		cmds = append(cmds, waitForGitChange(m.opts.Watcher))
+	for i, r := range m.repos {
+		idx := i
+		cmds = append(cmds, func() tea.Msg { return gitChangedMsg{repoIdx: idx} })
+		if r.Watcher != nil {
+			cmds = append(cmds, waitForGitChange(idx, r.Watcher))
+		}
 	}
 	return tea.Batch(cmds...)
 }
 
-func waitForGitChange(w *git.Watcher) tea.Cmd {
+func waitForGitChange(repoIdx int, w *git.Watcher) tea.Cmd {
 	return func() tea.Msg {
 		if w == nil {
 			return nil
@@ -121,7 +214,7 @@ func waitForGitChange(w *git.Watcher) tea.Cmd {
 		if !ok {
 			return nil
 		}
-		return gitChangedMsg{}
+		return gitChangedMsg{repoIdx: repoIdx}
 	}
 }
 
@@ -141,7 +234,7 @@ func waitForWorker(p *worker.Pool) tea.Cmd {
 func loadFullDiffCmd(repoRoot, hash string) tea.Cmd {
 	return func() tea.Msg {
 		diff, err := git.GetFullCommitDiff(repoRoot, hash, 200000)
-		return fullDiffLoadedMsg{hash: hash, diff: diff, err: err}
+		return fullDiffLoadedMsg{repoRoot: repoRoot, hash: hash, diff: diff, err: err}
 	}
 }
 
@@ -159,32 +252,48 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case gitChangedMsg:
-		m.reloadCommits()
-		if m.opts.Watcher != nil {
-			return m, waitForGitChange(m.opts.Watcher)
+		if msg.repoIdx >= 0 && msg.repoIdx < len(m.repos) {
+			m.reloadRepo(msg.repoIdx)
+			if m.repos[msg.repoIdx].Watcher != nil {
+				return m, waitForGitChange(msg.repoIdx, m.repos[msg.repoIdx].Watcher)
+			}
 		}
 		return m, nil
 
 	case workerResultMsg:
-		delete(m.pending, msg.CommitHash)
-		if msg.Err != nil {
-			m.errors[msg.CommitHash] = msg.Err.Error()
-			m.statusMsg = fmt.Sprintf("总结失败 (%s): %v", shortHash(msg.CommitHash), msg.Err)
-			m.statusErr = true
-		} else {
-			delete(m.errors, msg.CommitHash)
-			m.records[msg.CommitHash] = msg.Record
-			m.statusMsg = fmt.Sprintf("已更新摘要 %s", msg.Record.ShortHash)
-			m.statusErr = false
-			m.autoExportIfConfigured()
-		}
-		if m.detailMode && m.detailCommit.Hash == msg.CommitHash {
-			m.refreshDetailViewportContent()
+		repoIdx, r := m.findRepoByRoot(msg.RepoRoot)
+		if r != nil {
+			delete(r.Pending, msg.CommitHash)
+			if msg.Err != nil {
+				r.Errors[msg.CommitHash] = msg.Err.Error()
+				if repoIdx == m.activeIdx {
+					m.statusMsg = fmt.Sprintf("总结失败 (%s): %v", shortHash(msg.CommitHash), msg.Err)
+					m.statusErr = true
+				}
+			} else {
+				delete(r.Errors, msg.CommitHash)
+				r.Records[msg.CommitHash] = msg.Record
+				if repoIdx == m.activeIdx {
+					m.statusMsg = fmt.Sprintf("已更新摘要 %s", msg.Record.ShortHash)
+					m.statusErr = false
+					m.autoExportIfConfigured()
+				} else {
+					m.recomputeUnread(r)
+					if r.UnreadHighRisk {
+						m.statusMsg = fmt.Sprintf("⚠ 副仓 %s 检测到高风险提交（按 n 直达，按 p 选仓）", r.Name)
+						m.statusErr = true
+					}
+				}
+			}
+			if m.detailMode && repoIdx == m.activeIdx && m.detailCommit.Hash == msg.CommitHash {
+				m.refreshDetailViewportContent()
+			}
 		}
 		return m, waitForWorker(m.opts.Pool)
 
 	case fullDiffLoadedMsg:
-		if m.detailMode && m.detailCommit.Hash == msg.hash {
+		active := m.activeRepo()
+		if m.detailMode && active != nil && active.Root == msg.repoRoot && m.detailCommit.Hash == msg.hash {
 			m.detailLoading = false
 			if msg.err != nil {
 				m.detailErr = msg.err.Error()
@@ -201,6 +310,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.String() == "ctrl+c" {
 			return m, tea.Quit
 		}
+		if m.pickerMode {
+			return m.updatePickerKey(msg)
+		}
 		if m.detailMode {
 			return m.updateDetailKey(msg)
 		}
@@ -214,6 +326,32 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		m.detailViewport, cmd = m.detailViewport.Update(msg)
 		return m, cmd
+	}
+	return m, nil
+}
+
+func (m Model) updatePickerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	order := m.pickerOrder()
+	switch msg.String() {
+	case "esc", "p", "q":
+		m.pickerMode = false
+		return m, nil
+	case "up", "k":
+		if m.pickerCursor > 0 {
+			m.pickerCursor--
+		}
+	case "down", "j":
+		if m.pickerCursor < len(order)-1 {
+			m.pickerCursor++
+		}
+	case "1":
+		m.pickerMode = false
+		m.switchRepo(0)
+	case "enter":
+		if m.pickerCursor >= 0 && m.pickerCursor < len(order) {
+			m.pickerMode = false
+			m.switchRepo(order[m.pickerCursor])
+		}
 	}
 	return m, nil
 }
@@ -286,6 +424,20 @@ func (m Model) updateListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.searching = true
 		m.searchInput.Focus()
 		return m, textinput.Blink
+	case "p":
+		if len(m.repos) <= 1 {
+			m.statusMsg = "当前仅监控 1 个仓库（可在 config.yaml 配置 watch_repos）"
+			m.statusErr = false
+		} else {
+			m.pickerMode = true
+			m.pickerCursor = 0
+		}
+	case "n":
+		m.jumpToNextUnread()
+	case "1":
+		if len(m.repos) > 1 {
+			m.switchRepo(0)
+		}
 	case "up", "k":
 		if m.cursor > 0 {
 			m.cursor--
@@ -293,6 +445,14 @@ func (m Model) updateListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "down", "j":
 		if m.cursor < len(visible)-1 {
 			m.cursor++
+		}
+	case "u":
+		step := max(1, (m.height-14)/2)
+		m.cursor = max(0, m.cursor-step)
+	case "d":
+		step := max(1, (m.height-14)/2)
+		if len(visible) > 0 {
+			m.cursor = min(len(visible)-1, m.cursor+step)
 		}
 	case "g":
 		m.cursor = 0
@@ -302,6 +462,7 @@ func (m Model) updateListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "enter":
 		if c, ok := m.selectedCommit(); ok {
+			active := m.activeRepo()
 			m.detailMode = true
 			m.detailCommit = c
 			m.detailLoading = true
@@ -310,7 +471,7 @@ func (m Model) updateListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.resizeDetailViewport()
 			m.refreshDetailViewportContent()
 			m.detailViewport.GotoTop()
-			return m, loadFullDiffCmd(m.opts.RepoRoot, c.Hash)
+			return m, loadFullDiffCmd(active.Root, c.Hash)
 		}
 	case "y":
 		if c, ok := m.selectedCommit(); ok {
@@ -318,7 +479,9 @@ func (m Model) updateListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "s":
 		m.chronological = !m.chronological
-		m.applySort()
+		for _, r := range m.repos {
+			m.applySort(r)
+		}
 		if m.chronological {
 			m.statusMsg = "排序：时间正序（最早在前）"
 		} else {
@@ -328,21 +491,13 @@ func (m Model) updateListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.autoExportIfConfigured()
 	case "f":
 		m.firstParent = !m.firstParent
-		m.reloadCommits()
+		m.reloadRepo(m.activeIdx)
 		if m.firstParent {
 			m.statusMsg = "视图：仅主干 (--first-parent)"
 		} else {
 			m.statusMsg = "视图：全部提交"
 		}
 		m.statusErr = false
-	case "u":
-		step := max(1, (m.height-14)/2)
-		m.cursor = max(0, m.cursor-step)
-	case "d":
-		step := max(1, (m.height-14)/2)
-		if len(visible) > 0 {
-			m.cursor = min(len(visible)-1, m.cursor+step)
-		}
 	case "r":
 		if c, ok := m.selectedCommit(); ok {
 			m.regenerateCommit(c)
@@ -356,33 +511,137 @@ func (m Model) updateListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m *Model) switchRepo(idx int) {
+	if idx < 0 || idx >= len(m.repos) {
+		return
+	}
+	m.activeIdx = idx
+	m.cursor = 0
+	m.detailMode = false
+	m.filterQuery = ""
+	m.searchInput.SetValue("")
+	m.searching = false
+
+	r := m.repos[idx]
+	for _, c := range r.Commits {
+		r.SeenHashes[c.Hash] = true
+	}
+	r.UnreadCount = 0
+	r.UnreadHighRisk = false
+
+	// If background summarization was disabled, queue missing summaries now that user opened this repo.
+	queued := m.queueMissingSummaries(r)
+	if queued > 0 {
+		m.statusMsg = fmt.Sprintf("已切换到 %s，正在后台总结 %d 条提交…", r.Name, queued)
+	} else {
+		m.statusMsg = fmt.Sprintf("已切换到 %s (%s)", r.Name, r.Branch)
+	}
+	m.statusErr = false
+	m.clampCursor()
+}
+
+func (m *Model) jumpToNextUnread() {
+	if len(m.repos) <= 1 {
+		m.statusMsg = "当前仅监控 1 个仓库（可在 config.yaml 配置 watch_repos）"
+		m.statusErr = false
+		return
+	}
+	bestIdx := -1
+	for i, r := range m.repos {
+		if i == m.activeIdx || r.UnreadCount == 0 {
+			continue
+		}
+		if bestIdx == -1 {
+			bestIdx = i
+			continue
+		}
+		best := m.repos[bestIdx]
+		if r.UnreadHighRisk && !best.UnreadHighRisk {
+			bestIdx = i
+		} else if r.UnreadHighRisk == best.UnreadHighRisk && r.LastUpdated.After(best.LastUpdated) {
+			bestIdx = i
+		}
+	}
+	if bestIdx == -1 {
+		m.statusMsg = "所有副仓均无未读更新"
+		m.statusErr = false
+		return
+	}
+	m.switchRepo(bestIdx)
+}
+
+func (m Model) pickerOrder() []int {
+	indices := make([]int, len(m.repos))
+	for i := range m.repos {
+		indices[i] = i
+	}
+	slices.SortFunc(indices, func(a, b int) int {
+		ra, rb := m.repos[a], m.repos[b]
+		// 1. High-risk unread first
+		if ra.UnreadHighRisk != rb.UnreadHighRisk {
+			if ra.UnreadHighRisk {
+				return -1
+			}
+			return 1
+		}
+		// 2. Any unread next
+		aUnread, bUnread := ra.UnreadCount > 0, rb.UnreadCount > 0
+		if aUnread != bUnread {
+			if aUnread {
+				return -1
+			}
+			return 1
+		}
+		// 3. Primary repo next
+		if ra.IsPrimary != rb.IsPrimary {
+			if ra.IsPrimary {
+				return -1
+			}
+			return 1
+		}
+		// 4. Most recently updated
+		if ra.LastUpdated.After(rb.LastUpdated) {
+			return -1
+		}
+		if ra.LastUpdated.Before(rb.LastUpdated) {
+			return 1
+		}
+		return a - b
+	})
+	return indices
+}
+
 func (m Model) visibleCommits() []git.Commit {
+	r := m.activeRepo()
+	if r == nil {
+		return nil
+	}
 	query := strings.TrimSpace(m.filterQuery)
 	if query == "" {
-		return m.commits
+		return r.Commits
 	}
 	tokens := strings.Fields(strings.ToLower(query))
 	if len(tokens) == 0 {
-		return m.commits
+		return r.Commits
 	}
 
-	out := make([]git.Commit, 0, len(m.commits))
-	for _, c := range m.commits {
-		if m.matchesFilter(c, tokens) {
+	out := make([]git.Commit, 0, len(r.Commits))
+	for _, c := range r.Commits {
+		if m.matchesFilter(r, c, tokens) {
 			out = append(out, c)
 		}
 	}
 	return out
 }
 
-func (m Model) matchesFilter(c git.Commit, tokens []string) bool {
+func (m Model) matchesFilter(r *repoState, c git.Commit, tokens []string) bool {
 	var b strings.Builder
 	b.WriteString(c.ShortHash)
 	b.WriteByte(' ')
 	b.WriteString(c.Author)
 	b.WriteByte(' ')
 	b.WriteString(c.RawMessage())
-	if rec, ok := m.records[c.Hash]; ok {
+	if rec, ok := r.Records[c.Hash]; ok {
 		b.WriteByte(' ')
 		b.WriteString(rec.ChangeType)
 		b.WriteByte(' ')
@@ -448,7 +707,12 @@ func (m *Model) refreshDetailViewportContent() {
 }
 
 func (m *Model) copyCommit(c git.Commit) {
-	rec, hasRec := m.records[c.Hash]
+	r := m.activeRepo()
+	var rec store.Record
+	var hasRec bool
+	if r != nil {
+		rec, hasRec = r.Records[c.Hash]
+	}
 	text := formatCopyText(c, rec, hasRec)
 	if err := copyToClipboard(text); err != nil {
 		m.statusMsg = fmt.Sprintf("复制失败: %v", err)
@@ -471,61 +735,125 @@ func formatCopyText(c git.Commit, rec store.Record, hasRec bool) string {
 	return b.String()
 }
 
-func (m *Model) reloadCommits() {
-	m.branch = git.CurrentBranch(m.opts.RepoRoot)
-	commits, err := git.RecentCommits(m.opts.RepoRoot, m.opts.Limit, m.firstParent)
+func (m *Model) reloadRepo(idx int) {
+	if idx < 0 || idx >= len(m.repos) {
+		return
+	}
+	r := m.repos[idx]
+	isActive := idx == m.activeIdx
+
+	r.Branch = git.CurrentBranch(r.Root)
+	commits, err := git.RecentCommits(r.Root, m.opts.Limit, m.firstParent)
 	if err != nil {
-		m.statusMsg = fmt.Sprintf("读取 Git 失败: %v", err)
-		m.statusErr = true
+		if isActive {
+			m.statusMsg = fmt.Sprintf("读取 Git 失败 (%s): %v", r.Name, err)
+			m.statusErr = true
+		}
 		return
 	}
 
-	m.commits = commits
-	m.applySort()
-	m.clampCursor()
+	r.Commits = commits
+	m.applySort(r)
+	if len(r.Commits) > 0 {
+		latest := r.Commits[0].Date
+		for _, c := range r.Commits {
+			if c.Date.After(latest) {
+				latest = c.Date
+			}
+		}
+		r.LastUpdated = latest
+	}
 
-	hashes := make([]string, len(m.commits))
-	for i, c := range m.commits {
+	hashes := make([]string, len(r.Commits))
+	for i, c := range r.Commits {
 		hashes[i] = c.Hash
 	}
 
 	if m.opts.Store != nil {
-		cached, err := m.opts.Store.GetMany(m.opts.RepoRoot, hashes)
+		cached, err := m.opts.Store.GetMany(r.Root, hashes)
 		if err == nil {
 			for h, rec := range cached {
-				m.records[h] = rec
+				r.Records[h] = rec
 			}
 		}
 	}
 
+	// On first load (or whenever viewing the active repo), mark current commits as seen.
+	if !r.Initialized || isActive {
+		for _, c := range r.Commits {
+			r.SeenHashes[c.Hash] = true
+		}
+		r.Initialized = true
+		r.UnreadCount = 0
+		r.UnreadHighRisk = false
+	} else {
+		m.recomputeUnread(r)
+	}
+
 	queued := 0
-	for _, c := range m.commits {
-		if _, ok := m.records[c.Hash]; ok {
+	if isActive || m.opts.BackgroundSummarize {
+		queued = m.queueMissingSummaries(r)
+	}
+
+	if isActive {
+		m.clampCursor()
+		if queued > 0 {
+			m.statusMsg = fmt.Sprintf("检测到 %d 条待总结 commit，正在后台生成…", queued)
+			m.statusErr = false
+		} else if len(r.Commits) == 0 {
+			m.statusMsg = fmt.Sprintf("仓库 %s 还没有任何 commit", r.Name)
+			m.statusErr = false
+		} else {
+			m.statusMsg = fmt.Sprintf("已加载 %s 最近 %d 条 commit（%s）", r.Name, len(r.Commits), time.Now().Format("15:04:05"))
+			m.statusErr = false
+		}
+		m.autoExportIfConfigured()
+	} else if r.UnreadCount > 0 {
+		if r.UnreadHighRisk {
+			m.statusMsg = fmt.Sprintf("⚠ 副仓 %s 有 %d 条新提交（含高风险，按 n 直达，按 p 选仓）", r.Name, r.UnreadCount)
+			m.statusErr = true
+		} else {
+			m.statusMsg = fmt.Sprintf("副仓 %s 有 %d 条新提交（按 n 直达，按 p 选仓）", r.Name, r.UnreadCount)
+			m.statusErr = false
+		}
+	}
+}
+
+func (m *Model) recomputeUnread(r *repoState) {
+	unread := 0
+	highRisk := false
+	for _, c := range r.Commits {
+		if r.SeenHashes[c.Hash] {
 			continue
 		}
-		if m.opts.Pool != nil && m.opts.Pool.Submit(c) {
-			m.pending[c.Hash] = true
+		unread++
+		if rec, ok := r.Records[c.Hash]; ok && rec.RiskLevel == "high" {
+			highRisk = true
+		}
+	}
+	r.UnreadCount = unread
+	r.UnreadHighRisk = highRisk
+}
+
+func (m *Model) queueMissingSummaries(r *repoState) int {
+	if m.opts.Pool == nil {
+		return 0
+	}
+	queued := 0
+	for _, c := range r.Commits {
+		if _, ok := r.Records[c.Hash]; ok {
+			continue
+		}
+		if m.opts.Pool.SubmitForRepo(r.Root, c) {
+			r.Pending[c.Hash] = true
 			queued++
 		}
 	}
-
-	m.lastSync = time.Now()
-	if queued > 0 {
-		m.statusMsg = fmt.Sprintf("检测到 %d 条待总结 commit，正在后台生成…", queued)
-		m.statusErr = false
-	} else if len(m.commits) == 0 {
-		m.statusMsg = "当前仓库还没有任何 commit"
-		m.statusErr = false
-	} else {
-		m.statusMsg = fmt.Sprintf("已加载最近 %d 条 commit（%s）", len(m.commits), m.lastSync.Format("15:04:05"))
-		m.statusErr = false
-	}
-
-	m.autoExportIfConfigured()
+	return queued
 }
 
-func (m *Model) applySort() {
-	slices.SortFunc(m.commits, func(a, b git.Commit) int {
+func (m *Model) applySort(r *repoState) {
+	slices.SortFunc(r.Commits, func(a, b git.Commit) int {
 		if m.chronological {
 			if a.Date.Before(b.Date) {
 				return -1
@@ -546,32 +874,40 @@ func (m *Model) applySort() {
 }
 
 func (m *Model) regenerateCommit(c git.Commit) {
-	delete(m.records, c.Hash)
-	delete(m.errors, c.Hash)
-	if m.opts.Store != nil {
-		_ = m.opts.Store.Delete(m.opts.RepoRoot, c.Hash)
+	r := m.activeRepo()
+	if r == nil {
+		return
 	}
-	if m.opts.Pool != nil && m.opts.Pool.Submit(c) {
-		m.pending[c.Hash] = true
+	delete(r.Records, c.Hash)
+	delete(r.Errors, c.Hash)
+	if m.opts.Store != nil {
+		_ = m.opts.Store.Delete(r.Root, c.Hash)
+	}
+	if m.opts.Pool != nil && m.opts.Pool.SubmitForRepo(r.Root, c) {
+		r.Pending[c.Hash] = true
 		m.statusMsg = fmt.Sprintf("正在重新总结 %s…", c.ShortHash)
 		m.statusErr = false
 	}
 }
 
 func (m *Model) regenerateAll() {
+	r := m.activeRepo()
+	if r == nil {
+		return
+	}
 	targets := m.visibleCommits()
 	if len(targets) == 0 {
 		return
 	}
 	queued := 0
 	for _, c := range targets {
-		delete(m.records, c.Hash)
-		delete(m.errors, c.Hash)
+		delete(r.Records, c.Hash)
+		delete(r.Errors, c.Hash)
 		if m.opts.Store != nil {
-			_ = m.opts.Store.Delete(m.opts.RepoRoot, c.Hash)
+			_ = m.opts.Store.Delete(r.Root, c.Hash)
 		}
-		if m.opts.Pool != nil && m.opts.Pool.Submit(c) {
-			m.pending[c.Hash] = true
+		if m.opts.Pool != nil && m.opts.Pool.SubmitForRepo(r.Root, c) {
+			r.Pending[c.Hash] = true
 			queued++
 		}
 	}
@@ -584,18 +920,23 @@ func (m *Model) regenerateAll() {
 }
 
 func (m *Model) autoExportIfConfigured() {
-	if m.opts.OutputFile == "" || len(m.commits) == 0 {
+	r := m.activeRepo()
+	if m.opts.OutputFile == "" || r == nil || len(r.Commits) == 0 {
 		return
 	}
-	_ = store.ExportCommits(m.opts.OutputFile, m.opts.RepoRoot, m.branch, m.commits, m.records)
+	_ = store.ExportCommits(m.opts.OutputFile, r.Root, r.Branch, r.Commits, r.Records)
 }
 
 func (m *Model) manualExport() {
+	r := m.activeRepo()
+	if r == nil {
+		return
+	}
 	target := m.opts.OutputFile
 	if target == "" {
-		target = filepath.Join(m.opts.RepoRoot, "gitpulse-summary.md")
+		target = filepath.Join(r.Root, "gitpulse-summary.md")
 	}
-	if err := store.ExportCommits(target, m.opts.RepoRoot, m.branch, m.commits, m.records); err != nil {
+	if err := store.ExportCommits(target, r.Root, r.Branch, r.Commits, r.Records); err != nil {
 		m.statusMsg = fmt.Sprintf("导出失败: %v", err)
 		m.statusErr = true
 		return

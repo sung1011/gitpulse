@@ -17,18 +17,55 @@ const (
 	DefaultOpenAIModel   = "gpt-4o-mini"
 )
 
+// RepoConfig defines a monitored Git repository entry in config.yaml.
+type RepoConfig struct {
+	Name string `yaml:"name"`
+	Path string `yaml:"path"`
+}
+
 // Config holds runtime settings for gitpulse.
 type Config struct {
-	APIKey          string   `yaml:"api_key"`
-	BaseURL         string   `yaml:"base_url"`
-	Model           string   `yaml:"model"`
-	Limit           int      `yaml:"limit"`
-	MaxDiffChars    int      `yaml:"max_diff_chars"`
-	Concurrency     int      `yaml:"concurrency"`
-	OutputFile      string   `yaml:"output_file"`
-	DBPath          string   `yaml:"db_path"`
-	Language        string   `yaml:"language"`
-	ExcludePatterns []string `yaml:"exclude_patterns"`
+	APIKey              string       `yaml:"api_key"`
+	BaseURL             string       `yaml:"base_url"`
+	Model               string       `yaml:"model"`
+	Limit               int          `yaml:"limit"`
+	MaxDiffChars        int          `yaml:"max_diff_chars"`
+	Concurrency         int          `yaml:"concurrency"`
+	OutputFile          string       `yaml:"output_file"`
+	DBPath              string       `yaml:"db_path"`
+	Language            string       `yaml:"language"`
+	ExcludePatterns     []string     `yaml:"exclude_patterns"`
+	PrimaryRepo         *RepoConfig  `yaml:"primary_repo"`
+	WatchRepos          []RepoConfig `yaml:"watch_repos"`
+	BackgroundSummarize *bool        `yaml:"background_summarize"`
+}
+
+// ShouldBackgroundSummarize returns whether secondary repos summarize new commits in the background (default true).
+func (c Config) ShouldBackgroundSummarize() bool {
+	if c.BackgroundSummarize == nil {
+		return true
+	}
+	return *c.BackgroundSummarize
+}
+
+// ExpandPath expands a leading "~" to the user's home directory.
+func ExpandPath(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if p == "~" {
+		if home, err := os.UserHomeDir(); err == nil {
+			return home
+		}
+		return p
+	}
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
 }
 
 // DefaultConfig returns sensible defaults tuned for New API (OpenAI-compatible gateway).
@@ -158,6 +195,28 @@ func Load(configPath string) (Config, error) {
 			}
 			if len(fileCfg.ExcludePatterns) > 0 {
 				cfg.ExcludePatterns = fileCfg.ExcludePatterns
+			}
+			if fileCfg.PrimaryRepo != nil && strings.TrimSpace(fileCfg.PrimaryRepo.Path) != "" {
+				pr := *fileCfg.PrimaryRepo
+				pr.Path = ExpandPath(pr.Path)
+				cfg.PrimaryRepo = &pr
+			}
+			if len(fileCfg.WatchRepos) > 0 {
+				expanded := make([]RepoConfig, 0, len(fileCfg.WatchRepos))
+				for _, r := range fileCfg.WatchRepos {
+					if strings.TrimSpace(r.Path) == "" {
+						continue
+					}
+					r.Path = ExpandPath(r.Path)
+					expanded = append(expanded, r)
+				}
+				cfg.WatchRepos = expanded
+			}
+			if fileCfg.BackgroundSummarize != nil {
+				cfg.BackgroundSummarize = fileCfg.BackgroundSummarize
+			}
+			if fileCfg.DBPath != "" {
+				cfg.DBPath = ExpandPath(fileCfg.DBPath)
 			}
 		} else if configPath != "" {
 			return cfg, err

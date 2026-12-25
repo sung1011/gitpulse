@@ -21,7 +21,7 @@ import (
 
 func main() {
 	var (
-		repoFlag        = flag.String("repo", ".", "Path to Git repository")
+		repoFlag        = flag.String("repo", ".", "Path to primary Git repository")
 		limitFlag       = flag.Int("limit", 0, "Number of recent commits to display (default 20)")
 		outputFlag      = flag.String("output", "", "Local file path (.md or .json) to persist summaries")
 		configFlag      = flag.String("config", "", "Path to optional YAML config file")
@@ -33,6 +33,13 @@ func main() {
 	)
 	flag.StringVar(outputFlag, "o", "", "Alias for --output")
 	flag.Parse()
+
+	repoFlagExplicit := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "repo" {
+			repoFlagExplicit = true
+		}
+	})
 
 	cfg, err := config.Load(*configFlag)
 	if err != nil {
@@ -49,15 +56,25 @@ func main() {
 		cfg.Model = *modelFlag
 	}
 
-	absRepo, err := filepath.Abs(*repoFlag)
+	primaryPath := *repoFlag
+	primaryName := ""
+	if !repoFlagExplicit && cfg.PrimaryRepo != nil && cfg.PrimaryRepo.Path != "" {
+		primaryPath = cfg.PrimaryRepo.Path
+		primaryName = cfg.PrimaryRepo.Name
+	}
+
+	absPrimary, err := filepath.Abs(config.ExpandPath(primaryPath))
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gitpulse: resolve path: %v\n", err)
 		os.Exit(1)
 	}
-	repoRoot, err := git.ResolveRepoRoot(absRepo)
+	primaryRoot, err := git.ResolveRepoRoot(absPrimary)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gitpulse: %v\n", err)
 		os.Exit(1)
+	}
+	if primaryName == "" {
+		primaryName = filepath.Base(primaryRoot)
 	}
 
 	st, err := store.Open(cfg.DBPath)
@@ -75,7 +92,7 @@ func main() {
 	}
 
 	pool := worker.NewPool(worker.Options{
-		RepoRoot:     repoRoot,
+		RepoRoot:     primaryRoot,
 		Concurrency:  cfg.Concurrency,
 		MaxDiffChars: cfg.MaxDiffChars,
 		Excludes:     cfg.ExcludePatterns,
@@ -86,34 +103,94 @@ func main() {
 	defer pool.Close()
 
 	if *noTUI {
-		if err := runOneShot(repoRoot, cfg, *firstParentFlag, *chronological, st, pool); err != nil {
+		if err := runOneShot(primaryRoot, cfg, *firstParentFlag, *chronological, st, pool); err != nil {
 			fmt.Fprintf(os.Stderr, "gitpulse: %v\n", err)
 			os.Exit(1)
 		}
 		return
 	}
 
-	gitDir, err := git.ResolveGitDir(repoRoot)
+	// Build monitored repo targets (primary first, followed by valid watch_repos).
+	seenRoots := map[string]bool{primaryRoot: true}
+	var watchers []*git.Watcher
+	defer func() {
+		for _, w := range watchers {
+			_ = w.Close()
+		}
+	}()
+
+	primaryGitDir, err := git.ResolveGitDir(primaryRoot)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gitpulse: %v\n", err)
 		os.Exit(1)
 	}
-	watcher, err := git.NewWatcher(gitDir, 300*time.Millisecond)
+	primaryWatcher, err := git.NewWatcher(primaryGitDir, 300*time.Millisecond)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gitpulse: start watcher: %v\n", err)
 		os.Exit(1)
 	}
-	defer watcher.Close()
+	watchers = append(watchers, primaryWatcher)
+
+	targets := []tui.RepoTarget{
+		{
+			Name:      primaryName,
+			Root:      primaryRoot,
+			IsPrimary: true,
+			Watcher:   primaryWatcher,
+		},
+	}
+
+	for _, wr := range cfg.WatchRepos {
+		absPath, err := filepath.Abs(config.ExpandPath(wr.Path))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "gitpulse: warning: skip watch_repo %q: %v\n", wr.Path, err)
+			continue
+		}
+		root, err := git.ResolveRepoRoot(absPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "gitpulse: warning: skip watch_repo %q: %v\n", wr.Path, err)
+			continue
+		}
+		if seenRoots[root] {
+			continue
+		}
+		seenRoots[root] = true
+
+		gitDir, err := git.ResolveGitDir(root)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "gitpulse: warning: skip watch_repo %q: %v\n", wr.Path, err)
+			continue
+		}
+		w, err := git.NewWatcher(gitDir, 300*time.Millisecond)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "gitpulse: warning: watcher failed for %q: %v\n", wr.Path, err)
+			continue
+		}
+		watchers = append(watchers, w)
+
+		name := strings.TrimSpace(wr.Name)
+		if name == "" {
+			name = filepath.Base(root)
+		}
+		targets = append(targets, tui.RepoTarget{
+			Name:      name,
+			Root:      root,
+			IsPrimary: false,
+			Watcher:   w,
+		})
+	}
 
 	model := tui.NewModel(tui.Options{
-		RepoRoot:    repoRoot,
-		Limit:       cfg.Limit,
-		FirstParent: *firstParentFlag,
-		ModelName:   summarizer.ModelName(),
-		OutputFile:  cfg.OutputFile,
-		Store:       st,
-		Pool:        pool,
-		Watcher:     watcher,
+		RepoRoot:            primaryRoot,
+		Watcher:             primaryWatcher,
+		Repos:               targets,
+		BackgroundSummarize: cfg.ShouldBackgroundSummarize(),
+		Limit:               cfg.Limit,
+		FirstParent:         *firstParentFlag,
+		ModelName:           summarizer.ModelName(),
+		OutputFile:          cfg.OutputFile,
+		Store:               st,
+		Pool:                pool,
 	})
 
 	prog := tea.NewProgram(model, tea.WithAltScreen())
@@ -155,7 +232,7 @@ func runOneShot(
 		if _, ok := records[c.Hash]; ok {
 			continue
 		}
-		if pool.Submit(c) {
+		if pool.SubmitForRepo(repoRoot, c) {
 			pending++
 		}
 	}

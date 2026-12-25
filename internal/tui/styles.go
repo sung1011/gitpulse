@@ -90,6 +90,28 @@ var (
 	riskMedStyle = lipgloss.NewStyle().
 			Bold(true).
 			Foreground(lipgloss.Color("#F59E0B"))
+
+	pulseNormalPillStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(lipgloss.Color("#052E16")).
+				Background(lipgloss.Color("#10B981")).
+				Padding(0, 1)
+
+	pulseHighPillStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(lipgloss.Color("#FFFFFF")).
+				Background(lipgloss.Color("#DC2626")).
+				Padding(0, 1)
+
+	pickerBoxStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("#38BDF8")).
+			Background(lipgloss.Color("#0F172A")).
+			Padding(1, 2)
+
+	pickerTitleStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(lipgloss.Color("#38BDF8"))
 )
 
 func renderTypeBadge(changeType string) string {

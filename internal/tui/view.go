@@ -4,11 +4,14 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
+
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/sung1011/gitpulse/internal/git"
 )
 
-// View renders either the fullscreen commit detail/diff viewport or the main list+detail dashboard.
+// View renders the Repo Picker modal, fullscreen commit diff, or the primary commit list dashboard.
 func (m Model) View() string {
 	w := m.width
 	if w < 60 {
@@ -19,33 +22,29 @@ func (m Model) View() string {
 		h = 18
 	}
 
+	if m.pickerMode {
+		return m.renderRepoPicker(w, h)
+	}
 	if m.detailMode {
 		return m.renderFullscreenDetail(w)
 	}
 
+	r := m.activeRepo()
+	if r == nil {
+		return ""
+	}
+
 	var sections []string
 
-	// 1. Header bar.
-	orderTag := "最新在前"
-	if m.chronological {
-		orderTag = "最早在前"
-	}
-	repoName := filepath.Base(m.opts.RepoRoot)
-	headerText := fmt.Sprintf(" GitPulse · %s (%s)  |  %s  |  %s  |  %s",
-		repoName,
-		m.branch,
-		m.opts.ModelName,
-		orderTag,
-		badgeLiveStyle.Render("● LIVE"),
-	)
-	sections = append(sections, headerStyle.Width(w).Render(headerText))
+	// 1. Header bar with right-aligned unread pulse pills (no tab bar!).
+	sections = append(sections, m.renderHeader(r, w))
 
 	// 2. Optional search / filter bar.
 	visible := m.visibleCommits()
 	extraBarHeight := 0
 	if m.searching || m.filterQuery != "" {
 		extraBarHeight = 1
-		countBadge := badgeDimStyle.Render(fmt.Sprintf(" (%d/%d)", len(visible), len(m.commits)))
+		countBadge := badgeDimStyle.Render(fmt.Sprintf(" (%d/%d)", len(visible), len(r.Commits)))
 		if m.searching {
 			sections = append(sections, searchBarStyle.Width(w).Render(m.searchInput.View()+countBadge))
 		} else {
@@ -62,8 +61,8 @@ func (m Model) View() string {
 		listHeight = 4
 	}
 
-	sections = append(sections, m.renderList(visible, w, listHeight))
-	sections = append(sections, m.renderDetail(visible, w, detailHeight))
+	sections = append(sections, m.renderList(r, visible, w, listHeight))
+	sections = append(sections, m.renderDetail(r, visible, w, detailHeight))
 
 	// 4. Status line & footer.
 	sections = append(sections, m.renderStatusLine())
@@ -72,10 +71,194 @@ func (m Model) View() string {
 	if m.opts.OutputFile != "" {
 		exportHint = fmt.Sprintf("e 同步 %s", filepath.Base(m.opts.OutputFile))
 	}
-	footer := fmt.Sprintf("j/k u/d 移动翻页 • Enter Diff • / 搜索 • y 复制 • s 排序 • r/R 重总结/全部 • f 主干 • %s • q 退出", exportHint)
+	multiHint := ""
+	if len(m.repos) > 1 {
+		multiHint = " • n 未读 • 1 主仓 • p 选仓"
+	}
+	footer := fmt.Sprintf("j/k u/d 翻页 • Enter Diff • / 搜索 • y 复制 • r/R 重总结%s • %s • q 退出", multiHint, exportHint)
 	sections = append(sections, footerStyle.Render(footer))
 
 	return strings.Join(sections, "\n")
+}
+
+func (m Model) renderHeader(r *repoState, width int) string {
+	orderTag := "最新"
+	if m.chronological {
+		orderTag = "最早"
+	}
+	right := m.renderPulsePills()
+	rightW := lipgloss.Width(right)
+	avail := width - 2 // headerStyle horizontal padding (1 left + 1 right)
+
+	candidates := []string{
+		fmt.Sprintf("GitPulse · %s (%s) | %s | %s | %s", r.Name, r.Branch, m.opts.ModelName, orderTag, badgeLiveStyle.Render("● LIVE")),
+		fmt.Sprintf("GitPulse · %s (%s) | %s | %s", r.Name, r.Branch, m.opts.ModelName, badgeLiveStyle.Render("● LIVE")),
+		fmt.Sprintf("GitPulse · %s (%s) | %s", r.Name, r.Branch, badgeLiveStyle.Render("● LIVE")),
+		fmt.Sprintf("%s (%s)", r.Name, r.Branch),
+	}
+
+	left := candidates[len(candidates)-1]
+	for _, c := range candidates {
+		if right == "" {
+			if lipgloss.Width(c) <= avail {
+				left = c
+				break
+			}
+		} else if lipgloss.Width(c)+2+rightW <= avail {
+			left = c
+			break
+		}
+	}
+
+	if right == "" {
+		return headerStyle.Width(width).Render(left)
+	}
+
+	gap := avail - lipgloss.Width(left) - rightW
+	if gap < 1 {
+		gap = 1
+	}
+	return headerStyle.Width(width).Render(left + strings.Repeat(" ", gap) + right)
+}
+
+func (m Model) renderPulsePills() string {
+	if len(m.repos) <= 1 {
+		return ""
+	}
+
+	var highPills, normalPills []string
+	for i, other := range m.repos {
+		if i == m.activeIdx || other.UnreadCount == 0 {
+			continue
+		}
+		if other.UnreadHighRisk {
+			highPills = append(highPills, pulseHighPillStyle.Render(fmt.Sprintf("⚠ %s +%d", other.Name, other.UnreadCount)))
+		} else {
+			normalPills = append(normalPills, pulseNormalPillStyle.Render(fmt.Sprintf("● %s +%d", other.Name, other.UnreadCount)))
+		}
+	}
+
+	pills := append(highPills, normalPills...)
+	if len(pills) > 0 {
+		return strings.Join(pills, " ")
+	}
+
+	if !m.activeRepo().IsPrimary && len(m.repos) > 0 {
+		return badgeDimStyle.Render(fmt.Sprintf("[1 回 %s]  +%d repos", m.repos[0].Name, len(m.repos)-1))
+	}
+	return badgeDimStyle.Render(fmt.Sprintf("+%d repos", len(m.repos)-1))
+}
+
+func (m Model) renderRepoPicker(width, height int) string {
+	order := m.pickerOrder()
+	boxW := min(width-6, 92)
+	if boxW < 56 {
+		boxW = 56
+	}
+	innerW := boxW - 6
+
+	var lines []string
+	lines = append(lines, pickerTitleStyle.Render("切换监控仓库（按未读与风险优先）"))
+	lines = append(lines, badgeDimStyle.Render(strings.Repeat("─", innerW)))
+
+	summaryW := innerW - 38
+	if summaryW < 12 {
+		summaryW = 12
+	}
+
+	for rowIdx, repoIdx := range order {
+		r := m.repos[repoIdx]
+		isSelected := rowIdx == m.pickerCursor
+
+		badgePlain := "[已读]"
+		badgeStyled := badgeDimStyle.Render("[已读]")
+		if r.UnreadCount > 0 {
+			if r.UnreadHighRisk {
+				badgePlain = fmt.Sprintf("[⚠ +%d]", r.UnreadCount)
+				badgeStyled = riskHighStyle.Render(badgePlain)
+			} else {
+				badgePlain = fmt.Sprintf("[● +%d]", r.UnreadCount)
+				badgeStyled = okIconStyle.Render(badgePlain)
+			}
+		} else if repoIdx == m.activeIdx {
+			if r.IsPrimary {
+				badgePlain = "[主仓]"
+			} else {
+				badgePlain = "[当前]"
+			}
+			badgeStyled = sectionTitleStyle.Render(badgePlain)
+		} else if r.IsPrimary {
+			badgePlain = "[主仓]"
+			badgeStyled = authorStyle.Render(badgePlain)
+		}
+
+		latestText := "（暂无提交）"
+		relTime := "-"
+		if len(r.Commits) > 0 {
+			latest := r.Commits[0]
+			for _, c := range r.Commits {
+				if c.Date.After(latest.Date) {
+					latest = c
+				}
+			}
+			relTime = formatRelativeTime(latest.Date)
+			if rec, ok := r.Records[latest.Hash]; ok && rec.Brief != "" {
+				prefix := ""
+				if rec.ChangeType != "" {
+					prefix = "[" + rec.ChangeType + "] "
+				}
+				latestText = prefix + rec.Brief
+			} else {
+				latestText = latest.Subject
+			}
+		}
+
+		badgeCol := padOrTruncate(badgePlain, 8)
+		nameCol := padOrTruncate(r.Name, 11)
+		branchCol := padOrTruncate("("+r.Branch+")", 10)
+		timeCol := padOrTruncate(relTime, 6)
+		sumCol := padOrTruncate(latestText, summaryW)
+
+		if isSelected {
+			plain := fmt.Sprintf("▶ %s %s %s %s %s", badgeCol, nameCol, branchCol, timeCol, sumCol)
+			lines = append(lines, selectedRowStyle.Width(innerW).Render(plain))
+		} else {
+			padAfterBadge := strings.Repeat(" ", max(1, 8-lipgloss.Width(badgePlain)))
+			line := fmt.Sprintf("  %s%s %s %s %s %s",
+				badgeStyled,
+				padAfterBadge,
+				sectionTitleStyle.Render(nameCol),
+				badgeDimStyle.Render(branchCol),
+				timeStyle.Render(timeCol),
+				normalRowStyle.Render(sumCol),
+			)
+			lines = append(lines, line)
+		}
+	}
+
+	lines = append(lines, "")
+	primaryName := m.repos[0].Name
+	lines = append(lines, footerStyle.Render(fmt.Sprintf("↑/↓ j/k 选择  •  Enter 切换  •  1 秒回 %s  •  Esc/p 关闭", primaryName)))
+
+	box := pickerBoxStyle.Width(boxW).Render(strings.Join(lines, "\n"))
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+}
+
+func formatRelativeTime(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	d := time.Since(t)
+	switch {
+	case d < time.Minute:
+		return "刚刚"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm前", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh前", int(d.Hours()))
+	default:
+		return t.Format("01-02")
+	}
 }
 
 func (m Model) renderStatusLine() string {
@@ -88,8 +271,8 @@ func (m Model) renderStatusLine() string {
 	return " " + statusSuccessStyle.Render("• "+m.statusMsg)
 }
 
-func (m Model) renderList(visible []git.Commit, width, maxRows int) string {
-	if len(m.commits) == 0 {
+func (m Model) renderList(r *repoState, visible []git.Commit, width, maxRows int) string {
+	if len(r.Commits) == 0 {
 		return normalRowStyle.Render("\n  （当前仓库暂无 commit，提交或拉取新 commit 后将自动刷新）\n")
 	}
 	if len(visible) == 0 {
@@ -118,14 +301,14 @@ func (m Model) renderList(visible []git.Commit, width, maxRows int) string {
 		changeType := ""
 		riskLevel := ""
 		summary := ""
-		if rec, ok := m.records[c.Hash]; ok && rec.Brief != "" {
+		if rec, ok := r.Records[c.Hash]; ok && rec.Brief != "" {
 			changeType = rec.ChangeType
 			riskLevel = rec.RiskLevel
 			summary = rec.Brief
-		} else if m.pending[c.Hash] {
+		} else if r.Pending[c.Hash] {
 			icon = m.spinner.View()
 			summary = "AI 总结中… (" + c.Subject + ")"
-		} else if errMsg, ok := m.errors[c.Hash]; ok {
+		} else if errMsg, ok := r.Errors[c.Hash]; ok {
 			icon = errIconStyle.Render("✗")
 			summary = "失败: " + errMsg
 		} else {
@@ -183,7 +366,7 @@ func (m Model) renderList(visible []git.Commit, width, maxRows int) string {
 	return strings.Join(rows, "\n")
 }
 
-func (m Model) renderDetail(visible []git.Commit, width, maxHeight int) string {
+func (m Model) renderDetail(r *repoState, visible []git.Commit, width, maxHeight int) string {
 	innerWidth := width - 4
 	if innerWidth < 40 {
 		innerWidth = 40
@@ -202,7 +385,7 @@ func (m Model) renderDetail(visible []git.Commit, width, maxHeight int) string {
 		badgeDimStyle.Render(c.Date.Format("2006-01-02 15:04")),
 	))
 
-	if rec, ok := m.records[c.Hash]; ok {
+	if rec, ok := r.Records[c.Hash]; ok {
 		badgeLine := sectionTitleStyle.Render("AI 总结: ")
 		if rec.ChangeType != "" {
 			badgeLine += "[" + renderTypeBadge(rec.ChangeType) + "] "
@@ -222,9 +405,9 @@ func (m Model) renderDetail(visible []git.Commit, width, maxHeight int) string {
 			lastLine := statLines[len(statLines)-1]
 			lines = append(lines, badgeDimStyle.Render("变更统计: "+strings.TrimSpace(lastLine)+"  (按 Enter 查看完整文件与彩色 Diff)"))
 		}
-	} else if m.pending[c.Hash] {
+	} else if r.Pending[c.Hash] {
 		lines = append(lines, pendingIconStyle.Render("正在调用 AI 生成此 commit 的简要总结…"))
-	} else if errMsg, ok := m.errors[c.Hash]; ok {
+	} else if errMsg, ok := r.Errors[c.Hash]; ok {
 		lines = append(lines, errIconStyle.Render("AI 总结失败: "+errMsg+"（按 r 重试）"))
 	} else {
 		lines = append(lines, badgeDimStyle.Render("尚未生成 AI 总结（按 r 触发生成，按 Enter 查看完整 Diff）"))
@@ -247,8 +430,14 @@ func (m Model) renderDetail(visible []git.Commit, width, maxHeight int) string {
 
 func (m Model) renderFullscreenDetail(width int) string {
 	c := m.detailCommit
+	r := m.activeRepo()
+	repoName := ""
+	if r != nil {
+		repoName = r.Name + " · "
+	}
 	scrollPct := int(m.detailViewport.ScrollPercent() * 100)
-	headerText := fmt.Sprintf(" Commit 详情 · %s  |  %s  |  %s  |  %d%%",
+	headerText := fmt.Sprintf(" Commit 详情 · %s%s  |  %s  |  %s  |  %d%%",
+		repoName,
 		c.ShortHash,
 		c.Author,
 		c.Date.Format("2006-01-02 15:04:05"),
@@ -266,6 +455,7 @@ func (m Model) renderFullscreenDetail(width int) string {
 
 func (m Model) buildFullDetailContent() string {
 	c := m.detailCommit
+	r := m.activeRepo()
 	var b strings.Builder
 
 	fmt.Fprintf(&b, "%s %s\n", sectionTitleStyle.Render("Commit:"), c.Hash)
@@ -273,29 +463,31 @@ func (m Model) buildFullDetailContent() string {
 	fmt.Fprintf(&b, "\n%s\n%s\n", sectionTitleStyle.Render("原始提交信息:"), c.RawMessage())
 
 	b.WriteString("\n" + sectionTitleStyle.Render("AI 总结:") + "\n")
-	if rec, ok := m.records[c.Hash]; ok {
-		if rec.ChangeType != "" || rec.RiskLevel != "" {
-			meta := "  分类: " + renderTypeBadge(rec.ChangeType)
-			if rb := renderRiskBadge(rec.RiskLevel); rb != "" {
-				meta += "  风险: " + rb
-				if rec.RiskReason != "" {
-					meta += " (" + rec.RiskReason + ")"
+	if r != nil {
+		if rec, ok := r.Records[c.Hash]; ok {
+			if rec.ChangeType != "" || rec.RiskLevel != "" {
+				meta := "  分类: " + renderTypeBadge(rec.ChangeType)
+				if rb := renderRiskBadge(rec.RiskLevel); rb != "" {
+					meta += "  风险: " + rb
+					if rec.RiskReason != "" {
+						meta += " (" + rec.RiskReason + ")"
+					}
+				} else {
+					meta += "  风险: " + badgeDimStyle.Render("low")
 				}
-			} else {
-				meta += "  风险: " + badgeDimStyle.Render("low")
+				b.WriteString(meta + "\n")
 			}
-			b.WriteString(meta + "\n")
+			fmt.Fprintf(&b, "  %s (%s)\n", rec.Brief, rec.Model)
+			for _, d := range rec.Details {
+				fmt.Fprintf(&b, "  • %s\n", d)
+			}
+		} else if r.Pending[c.Hash] {
+			b.WriteString("  " + pendingIconStyle.Render("正在调用 AI 生成总结…") + "\n")
+		} else if errMsg, ok := r.Errors[c.Hash]; ok {
+			b.WriteString("  " + errIconStyle.Render("失败: "+errMsg+"（按 r 重试）") + "\n")
+		} else {
+			b.WriteString("  " + badgeDimStyle.Render("暂无摘要（按 r 生成）") + "\n")
 		}
-		fmt.Fprintf(&b, "  %s (%s)\n", rec.Brief, rec.Model)
-		for _, d := range rec.Details {
-			fmt.Fprintf(&b, "  • %s\n", d)
-		}
-	} else if m.pending[c.Hash] {
-		b.WriteString("  " + pendingIconStyle.Render("正在调用 AI 生成总结…") + "\n")
-	} else if errMsg, ok := m.errors[c.Hash]; ok {
-		b.WriteString("  " + errIconStyle.Render("失败: "+errMsg+"（按 r 重试）") + "\n")
-	} else {
-		b.WriteString("  " + badgeDimStyle.Render("暂无摘要（按 r 生成）") + "\n")
 	}
 
 	if m.detailLoading {

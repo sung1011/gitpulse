@@ -18,12 +18,13 @@ func sampleModel() Model {
 		Limit:     20,
 		ModelName: "gemini-2.5-flash",
 	})
-	m.commits = []git.Commit{
+	r := m.activeRepo()
+	r.Commits = []git.Commit{
 		{Hash: "1111111111111111", ShortHash: "1111111", Author: "Alice", Date: now, Subject: "feat: login"},
 		{Hash: "2222222222222222", ShortHash: "2222222", Author: "Bob", Date: now.Add(-time.Hour), Subject: "fix: payment timeout"},
 		{Hash: "3333333333333333", ShortHash: "3333333", Author: "Alice", Date: now.Add(-2 * time.Hour), Subject: "docs: update readme"},
 	}
-	m.records["1111111111111111"] = store.Record{
+	r.Records["1111111111111111"] = store.Record{
 		CommitHash: "1111111111111111",
 		ShortHash:  "1111111",
 		ChangeType: "feat",
@@ -33,7 +34,7 @@ func sampleModel() Model {
 		Details:    []string{"校验令牌有效期", "补充登录单元测试"},
 		Model:      "gemini-2.5-flash",
 	}
-	m.records["2222222222222222"] = store.Record{
+	r.Records["2222222222222222"] = store.Record{
 		CommitHash: "2222222222222222",
 		ShortHash:  "2222222",
 		ChangeType: "fix",
@@ -139,7 +140,8 @@ func TestFullscreenDetailAndColoredDiff(t *testing.T) {
 
 	// Simulate full diff loaded.
 	updated, _ = m.Update(fullDiffLoadedMsg{
-		hash: "1111111111111111",
+		repoRoot: "/tmp/demo",
+		hash:     "1111111111111111",
 		diff: git.CommitDiff{
 			Stat: "auth.go | 10 ++++++++++\n 1 file changed, 10 insertions(+)",
 			Diff: "diff --git a/auth.go b/auth.go\n@@ -1,2 +1,4 @@\n+func Verify() {}\n-func Old() {}",
@@ -151,7 +153,7 @@ func TestFullscreenDetailAndColoredDiff(t *testing.T) {
 	}
 
 	view := m.View()
-	if !strings.Contains(view, "Commit 详情 · 1111111") || !strings.Contains(view, "auth.go") || !strings.Contains(view, "Verify") {
+	if !strings.Contains(view, "Commit 详情 · demo · 1111111") || !strings.Contains(view, "auth.go") || !strings.Contains(view, "Verify") {
 		t.Fatalf("expected fullscreen detail view to render commit info and diff, got:\n%s", view)
 	}
 
@@ -165,13 +167,76 @@ func TestFullscreenDetailAndColoredDiff(t *testing.T) {
 
 func TestRegenerateAll(t *testing.T) {
 	m := sampleModel()
-	if len(m.records) != 2 {
-		t.Fatalf("expected 2 cached records initially, got %d", len(m.records))
+	if len(m.activeRepo().Records) != 2 {
+		t.Fatalf("expected 2 cached records initially, got %d", len(m.activeRepo().Records))
 	}
 
 	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
 	m = updated.(Model)
-	if len(m.records) != 0 {
-		t.Fatalf("expected all cached records cleared on R, got %d", len(m.records))
+	if len(m.activeRepo().Records) != 0 {
+		t.Fatalf("expected all cached records cleared on R, got %d", len(m.activeRepo().Records))
+	}
+}
+
+func TestMultiRepoUnreadPulseAndPicker(t *testing.T) {
+	now := time.Now()
+	m := NewModel(Options{
+		Repos: []RepoTarget{
+			{Name: "server", Root: "/tmp/server", IsPrimary: true},
+			{Name: "client", Root: "/tmp/client", IsPrimary: false},
+			{Name: "proto", Root: "/tmp/proto", IsPrimary: false},
+		},
+		ModelName: "gemini-2.5-flash",
+	})
+
+	// Simulate unread commits in client (normal) and proto (high risk).
+	m.repos[0].Commits = []git.Commit{{Hash: "s1", ShortHash: "s1", Date: now, Subject: "server init"}}
+	m.repos[1].Commits = []git.Commit{
+		{Hash: "c1", ShortHash: "c1", Date: now, Subject: "client feat"},
+		{Hash: "c2", ShortHash: "c2", Date: now.Add(-time.Minute), Subject: "client fix"},
+	}
+	m.repos[1].UnreadCount = 2
+	m.repos[2].Commits = []git.Commit{{Hash: "p1", ShortHash: "p1", Date: now, Subject: "proto breaking"}}
+	m.repos[2].Records["p1"] = store.Record{CommitHash: "p1", ShortHash: "p1", ChangeType: "feat", RiskLevel: "high", Brief: "修改协议字段"}
+	m.repos[2].UnreadCount = 1
+	m.repos[2].UnreadHighRisk = true
+
+	// Header should show both pulse pills while staying on primary server.
+	view := m.View()
+	if !strings.Contains(view, "server") || !strings.Contains(view, "client +2") || !strings.Contains(view, "proto +1") {
+		t.Fatalf("expected header pulse pills for client and proto, got:\n%s", view)
+	}
+
+	// Pressing 'n' should jump to highest-priority unread repo (proto, due to high risk).
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	m = updated.(Model)
+	if m.activeRepo().Name != "proto" || m.repos[2].UnreadCount != 0 {
+		t.Fatalf("expected 'n' to jump to proto and clear unread, active=%s unread=%d", m.activeRepo().Name, m.repos[2].UnreadCount)
+	}
+
+	// Pressing '1' should jump immediately back to primary repo (server).
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
+	m = updated.(Model)
+	if m.activeRepo().Name != "server" {
+		t.Fatalf("expected '1' to return to primary server, active=%s", m.activeRepo().Name)
+	}
+
+	// Pressing 'p' opens Repo Picker with unread client ranked first.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	m = updated.(Model)
+	if !m.pickerMode {
+		t.Fatal("expected 'p' to open pickerMode")
+	}
+	pickerView := m.View()
+	if !strings.Contains(pickerView, "切换监控仓库") || !strings.Contains(pickerView, "client") {
+		t.Fatalf("expected picker modal content, got:\n%s", pickerView)
+	}
+
+	// Pressing Enter selects the top ranked repo (client, which still has 2 unread).
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	if m.pickerMode || m.activeRepo().Name != "client" || m.repos[1].UnreadCount != 0 {
+		t.Fatalf("expected Enter in picker to switch to client and clear unread, picker=%v active=%s unread=%d",
+			m.pickerMode, m.activeRepo().Name, m.repos[1].UnreadCount)
 	}
 }

@@ -35,3 +35,17 @@ language: "zh-CN"
 # exclude_patterns:
 #   - "*.pb.go"
 #   - "generated/*"
+
+# 可选：多仓库主次监控（无 Tab 栏，平时纯净展示主仓，副仓有新提交时顶栏脉冲提醒）
+# primary_repo:
+#   name: server
+#   path: ~/workspace/server
+#
+# watch_repos:
+#   - name: client
+#     path: ~/workspace/client
+#   - name: proto
+#     path: ~/workspace/proto
+#
+# 副仓有新提交时是否在后台提前调用 AI 总结（默认 true；设为 false 可在切过去时再总结以省 Token）
+# background_summarize: true

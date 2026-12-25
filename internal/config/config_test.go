@@ -58,6 +58,15 @@ base_url: https://yaml-relay.example.com
 api_key: sk-from-yaml
 model: gemini-2.5-flash
 limit: 15
+background_summarize: false
+primary_repo:
+  name: server
+  path: ~/workspace/server
+watch_repos:
+  - name: client
+    path: ~/workspace/client
+  - name: proto
+    path: /tmp/proto
 `
 	if err := os.WriteFile(yamlPath, []byte(yamlContent), 0o644); err != nil {
 		t.Fatal(err)
@@ -68,5 +77,11 @@ limit: 15
 	}
 	if cfg2.BaseURL != "https://yaml-relay.example.com/v1" || cfg2.APIKey != "sk-from-yaml" || cfg2.Model != "gemini-2.5-flash" || cfg2.Limit != 15 {
 		t.Fatalf("unexpected yaml config: %+v", cfg2)
+	}
+	if cfg2.ShouldBackgroundSummarize() {
+		t.Fatalf("expected ShouldBackgroundSummarize=false")
+	}
+	if cfg2.PrimaryRepo == nil || cfg2.PrimaryRepo.Name != "server" || len(cfg2.WatchRepos) != 2 || cfg2.WatchRepos[1].Path != "/tmp/proto" {
+		t.Fatalf("unexpected multi-repo config: primary=%+v watch=%+v", cfg2.PrimaryRepo, cfg2.WatchRepos)
 	}
 }
