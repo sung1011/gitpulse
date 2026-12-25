@@ -48,7 +48,7 @@ git pulse
 
 > 如果是本机自建的 New API（默认端口 `3000`），`NEWAPI_BASE_URL` 默认就是 `http://localhost:3000/v1`，只需设置 `NEWAPI_API_KEY` 即可。
 
-### 2. 使用配置文件（推荐长期使用，支持 YAML / TOML）
+### 2. 使用配置文件（推荐长期使用）
 
 可直接复制仓库里的模板文件 `config.example.yaml` 到 `~/.config/gitpulse/config.yaml`：
 

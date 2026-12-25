@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/BurntSushi/toml"
 	"gopkg.in/yaml.v3"
 )
 
@@ -20,16 +19,16 @@ const (
 
 // Config holds runtime settings for gitpulse.
 type Config struct {
-	APIKey          string   `yaml:"api_key" toml:"api_key"`
-	BaseURL         string   `yaml:"base_url" toml:"base_url"`
-	Model           string   `yaml:"model" toml:"model"`
-	Limit           int      `yaml:"limit" toml:"limit"`
-	MaxDiffChars    int      `yaml:"max_diff_chars" toml:"max_diff_chars"`
-	Concurrency     int      `yaml:"concurrency" toml:"concurrency"`
-	OutputFile      string   `yaml:"output_file" toml:"output_file"`
-	DBPath          string   `yaml:"db_path" toml:"db_path"`
-	Language        string   `yaml:"language" toml:"language"`
-	ExcludePatterns []string `yaml:"exclude_patterns" toml:"exclude_patterns"`
+	APIKey          string   `yaml:"api_key"`
+	BaseURL         string   `yaml:"base_url"`
+	Model           string   `yaml:"model"`
+	Limit           int      `yaml:"limit"`
+	MaxDiffChars    int      `yaml:"max_diff_chars"`
+	Concurrency     int      `yaml:"concurrency"`
+	OutputFile      string   `yaml:"output_file"`
+	DBPath          string   `yaml:"db_path"`
+	Language        string   `yaml:"language"`
+	ExcludePatterns []string `yaml:"exclude_patterns"`
 }
 
 // DefaultConfig returns sensible defaults tuned for New API (OpenAI-compatible gateway).
@@ -72,7 +71,7 @@ func findDefaultConfigFile() string {
 	if dir == "" {
 		return ""
 	}
-	for _, name := range []string{"config.yaml", "config.yml", "config.toml"} {
+	for _, name := range []string{"config.yaml", "config.yml"} {
 		candidate := filepath.Join(dir, name)
 		if _, err := os.Stat(candidate); err == nil {
 			return candidate
@@ -83,13 +82,6 @@ func findDefaultConfigFile() string {
 
 func decodeConfigFile(path string) (Config, error) {
 	var fileCfg Config
-	ext := strings.ToLower(filepath.Ext(path))
-	if ext == ".toml" {
-		if _, err := toml.DecodeFile(path, &fileCfg); err != nil {
-			return fileCfg, err
-		}
-		return fileCfg, nil
-	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return fileCfg, err
@@ -116,8 +108,8 @@ func NormalizeBaseURL(raw string) string {
 	return trimmed
 }
 
-// Load reads configuration from optional YAML/TOML file and environment variables.
-// Priority: GITPULSE_* > NEWAPI_* > OPENAI_* / GEMINI_* > config file > defaults.
+// Load reads configuration from optional YAML file and environment variables.
+// Priority: GITPULSE_* > NEWAPI_* > OPENAI_* / GEMINI_* > config.yaml > defaults.
 func Load(configPath string) (Config, error) {
 	cfg := DefaultConfig()
 

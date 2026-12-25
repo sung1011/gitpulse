@@ -24,7 +24,7 @@ func main() {
 		repoFlag        = flag.String("repo", ".", "Path to Git repository")
 		limitFlag       = flag.Int("limit", 0, "Number of recent commits to display (default 20)")
 		outputFlag      = flag.String("output", "", "Local file path (.md or .json) to persist summaries")
-		configFlag      = flag.String("config", "", "Path to optional YAML/TOML config file")
+		configFlag      = flag.String("config", "", "Path to optional YAML config file")
 		modelFlag       = flag.String("model", "", "Override AI model name (e.g. gemini-2.5-flash)")
 		firstParentFlag = flag.Bool("first-parent", false, "Follow only the first parent commit on merges")
 		chronological   = flag.Bool("asc", false, "Sort commits oldest-first in --no-tui mode")
