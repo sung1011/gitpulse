@@ -49,7 +49,13 @@ func (m Model) View() string {
 		sections = append(sections, m.renderTabBar(w))
 	}
 
-	// 3. Optional search / filter bar.
+	// 3. Remote update banner when active repo is pulling or behind upstream.
+	if r.Pulling || r.Remote.Behind > 0 {
+		extraBarHeight++
+		sections = append(sections, m.renderRemoteBanner(r, w))
+	}
+
+	// 4. Optional search / filter bar.
 	visible := m.visibleCommits()
 	if m.searching || m.filterQuery != "" {
 		extraBarHeight++
@@ -63,7 +69,7 @@ func (m Model) View() string {
 		}
 	}
 
-	// 4. Layout budget: header(1) + tabBar(0|1) + searchBar(0|1) + detailBox(9) + status(1) + footer(1) + gaps
+	// 5. Layout budget: header(1) + tabBar(0|1) + remoteBanner(0|1) + searchBar(0|1) + detailBox(9) + status(1) + footer(1) + gaps
 	detailHeight := 9
 	listHeight := h - detailHeight - 5 - extraBarHeight
 	if listHeight < 4 {
@@ -73,7 +79,7 @@ func (m Model) View() string {
 	sections = append(sections, m.renderList(r, visible, w, listHeight))
 	sections = append(sections, m.renderDetail(r, visible, w, detailHeight))
 
-	// 5. Status line & footer.
+	// 6. Status line & footer.
 	sections = append(sections, m.renderStatusLine())
 
 	exportHint := "e 导出"
@@ -82,12 +88,24 @@ func (m Model) View() string {
 	}
 	multiHint := ""
 	if len(m.repos) > 1 {
-		multiHint = " • Tab/1-9 切仓 • n 未读"
+		multiHint = " • Tab/1-9 切仓"
 	}
-	footer := fmt.Sprintf("j/k u/d 翻页 • Enter Diff • / 搜索 • y 复制 • r/R 重总结%s • %s • ? 帮助 • q 退出", multiHint, exportHint)
+	footer := fmt.Sprintf("j/k 翻页 • Enter Diff • / 搜索 • y 复制 • P 拉取 • F 查远端 • r/R 重总结%s • %s • ? 帮助 • q 退出", multiHint, exportHint)
 	sections = append(sections, footerStyle.Render(footer))
 
 	return strings.Join(sections, "\n")
+}
+
+func (m Model) renderRemoteBanner(r *repoState, width int) string {
+	if r.Pulling {
+		return remoteBannerStyle.Width(width).Render(fmt.Sprintf("%s 正在为 %s 执行 git pull…", m.spinner.View(), r.Name))
+	}
+	upstream := r.Remote.Upstream
+	if upstream == "" {
+		upstream = "remote"
+	}
+	text := fmt.Sprintf("↓ 远端 %s 有 %d 个新提交尚未拉取  —  按 P 执行 git pull，按 F 刷新远端状态", upstream, r.Remote.Behind)
+	return remoteBannerStyle.Width(width).Render(text)
 }
 
 func (m Model) renderHeader(r *repoState, width int) string {
@@ -95,13 +113,19 @@ func (m Model) renderHeader(r *repoState, width int) string {
 	if m.chronological {
 		orderTag = "最早"
 	}
+	remoteTag := ""
+	if r.Pulling {
+		remoteTag = " | ⟳ PULLING"
+	} else if r.Remote.Behind > 0 {
+		remoteTag = fmt.Sprintf(" | ↓%d 待拉取", r.Remote.Behind)
+	}
 	avail := width - 2
 
 	candidates := []string{
-		fmt.Sprintf("GitPulse · %s (%s) | %s | %s | %s", r.Name, r.Branch, m.opts.ModelName, orderTag, badgeLiveStyle.Render("● LIVE")),
-		fmt.Sprintf("GitPulse · %s (%s) | %s | %s", r.Name, r.Branch, m.opts.ModelName, badgeLiveStyle.Render("● LIVE")),
-		fmt.Sprintf("GitPulse · %s (%s) | %s", r.Name, r.Branch, badgeLiveStyle.Render("● LIVE")),
-		fmt.Sprintf("%s (%s)", r.Name, r.Branch),
+		fmt.Sprintf("GitPulse · %s (%s) | %s | %s | %s%s", r.Name, r.Branch, m.opts.ModelName, orderTag, badgeLiveStyle.Render("● LIVE"), remoteTag),
+		fmt.Sprintf("GitPulse · %s (%s) | %s | %s%s", r.Name, r.Branch, m.opts.ModelName, badgeLiveStyle.Render("● LIVE"), remoteTag),
+		fmt.Sprintf("GitPulse · %s (%s) | %s%s", r.Name, r.Branch, badgeLiveStyle.Render("● LIVE"), remoteTag),
+		fmt.Sprintf("%s (%s)%s", r.Name, r.Branch, remoteTag),
 	}
 
 	left := candidates[len(candidates)-1]
@@ -122,14 +146,23 @@ func (m Model) renderTabBar(width int) string {
 		if i < 9 {
 			num = fmt.Sprintf("%d ", i+1)
 		}
+		remoteSuffix := ""
+		if r.Pulling {
+			remoteSuffix = " ⟳"
+		} else if r.Remote.Behind > 0 {
+			remoteSuffix = fmt.Sprintf(" ↓%d", r.Remote.Behind)
+		}
+
 		var rendered string
 		switch {
 		case i == m.activeIdx:
-			rendered = activeTabStyle.Render(fmt.Sprintf("%s%s", num, r.Name))
+			rendered = activeTabStyle.Render(fmt.Sprintf("%s%s%s", num, r.Name, remoteSuffix))
 		case r.UnreadCount > 0 && r.UnreadHighRisk:
-			rendered = highRiskTabStyle.Render(fmt.Sprintf("%s%s ⚠+%d", num, r.Name, r.UnreadCount))
+			rendered = highRiskTabStyle.Render(fmt.Sprintf("%s%s ⚠+%d%s", num, r.Name, r.UnreadCount, remoteSuffix))
 		case r.UnreadCount > 0:
-			rendered = unreadTabStyle.Render(fmt.Sprintf("%s%s ●+%d", num, r.Name, r.UnreadCount))
+			rendered = unreadTabStyle.Render(fmt.Sprintf("%s%s ●+%d%s", num, r.Name, r.UnreadCount, remoteSuffix))
+		case r.Remote.Behind > 0:
+			rendered = remoteBehindTabStyle.Render(fmt.Sprintf("%s%s%s", num, r.Name, remoteSuffix))
 		default:
 			rendered = inactiveTabStyle.Render(fmt.Sprintf("%s%s", num, r.Name))
 		}
@@ -282,6 +315,8 @@ func (m Model) renderHelpModal(width, height int) string {
 			{"s", "切换时间顺序（最新在前 ↔ 最早在前）"},
 			{"f", "切换是否仅看主干（--first-parent）"},
 			{"r / R", "重新总结当前 commit / 重新总结列表全部 commit"},
+			{"P", "对当前仓库执行 git pull 并自动刷新总结"},
+			{"F", "手动执行 git fetch 立即检查远端更新"},
 			{"e", "导出持久化当前列表到本地 Markdown / JSON 文件"},
 		}
 		if len(m.repos) > 1 {

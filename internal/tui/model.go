@@ -32,6 +32,7 @@ type Options struct {
 	Watcher             *git.Watcher
 	Repos               []RepoTarget
 	BackgroundSummarize bool
+	FetchInterval       time.Duration
 	Limit               int
 	FirstParent         bool
 	ModelName           string
@@ -55,10 +56,25 @@ type repoState struct {
 	UnreadCount    int
 	UnreadHighRisk bool
 	LastUpdated    time.Time
+	Remote         git.RemoteStatus
+	Fetching       bool
+	Pulling        bool
 }
 
 type gitChangedMsg struct {
 	repoIdx int
+}
+type remoteTickMsg struct{}
+type remoteStatusMsg struct {
+	repoIdx int
+	status  git.RemoteStatus
+	err     error
+	manual  bool
+}
+type gitPullResultMsg struct {
+	repoIdx int
+	output  string
+	err     error
 }
 type workerResultMsg worker.Result
 type fullDiffLoadedMsg struct {
@@ -198,12 +214,39 @@ func (m Model) Init() tea.Cmd {
 	}
 	for i, r := range m.repos {
 		idx := i
+		root := r.Root
 		cmds = append(cmds, func() tea.Msg { return gitChangedMsg{repoIdx: idx} })
 		if r.Watcher != nil {
 			cmds = append(cmds, waitForGitChange(idx, r.Watcher))
 		}
+		if m.opts.FetchInterval > 0 {
+			cmds = append(cmds, fetchRemoteCmd(idx, root, false))
+		}
+	}
+	if m.opts.FetchInterval > 0 {
+		cmds = append(cmds, scheduleRemoteTick(m.opts.FetchInterval))
 	}
 	return tea.Batch(cmds...)
+}
+
+func scheduleRemoteTick(d time.Duration) tea.Cmd {
+	return tea.Tick(d, func(time.Time) tea.Msg {
+		return remoteTickMsg{}
+	})
+}
+
+func fetchRemoteCmd(repoIdx int, repoRoot string, manual bool) tea.Cmd {
+	return func() tea.Msg {
+		status, err := git.FetchAndCheckRemote(repoRoot)
+		return remoteStatusMsg{repoIdx: repoIdx, status: status, err: err, manual: manual}
+	}
+}
+
+func pullRepoCmd(repoIdx int, repoRoot string) tea.Cmd {
+	return func() tea.Msg {
+		out, err := git.Pull(repoRoot)
+		return gitPullResultMsg{repoIdx: repoIdx, output: out, err: err}
+	}
 }
 
 func waitForGitChange(repoIdx int, w *git.Watcher) tea.Cmd {
@@ -257,6 +300,64 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.reloadRepo(msg.repoIdx)
 			if m.repos[msg.repoIdx].Watcher != nil {
 				return m, waitForGitChange(msg.repoIdx, m.repos[msg.repoIdx].Watcher)
+			}
+		}
+		return m, nil
+
+	case remoteTickMsg:
+		var cmds []tea.Cmd
+		for i, r := range m.repos {
+			if !r.Fetching && !r.Pulling {
+				r.Fetching = true
+				cmds = append(cmds, fetchRemoteCmd(i, r.Root, false))
+			}
+		}
+		if m.opts.FetchInterval > 0 {
+			cmds = append(cmds, scheduleRemoteTick(m.opts.FetchInterval))
+		}
+		return m, tea.Batch(cmds...)
+
+	case remoteStatusMsg:
+		if msg.repoIdx >= 0 && msg.repoIdx < len(m.repos) {
+			r := m.repos[msg.repoIdx]
+			r.Fetching = false
+			if msg.err != nil {
+				if msg.manual && msg.repoIdx == m.activeIdx {
+					m.statusMsg = fmt.Sprintf("检查远端失败 (%s): %v", r.Name, msg.err)
+					m.statusErr = true
+				}
+			} else {
+				prevBehind := r.Remote.Behind
+				r.Remote = msg.status
+				if msg.manual && msg.repoIdx == m.activeIdx {
+					if msg.status.Behind > 0 {
+						m.statusMsg = fmt.Sprintf("↓ %s 远端 (%s) 有 %d 个新提交（按 P 执行 git pull）", r.Name, msg.status.Upstream, msg.status.Behind)
+					} else if msg.status.Upstream == "" {
+						m.statusMsg = fmt.Sprintf("%s 当前分支未关联远端 upstream", r.Name)
+					} else {
+						m.statusMsg = fmt.Sprintf("✓ %s 已与远端 %s 同步", r.Name, msg.status.Upstream)
+					}
+					m.statusErr = false
+				} else if msg.status.Behind > prevBehind && msg.status.Behind > 0 {
+					m.statusMsg = fmt.Sprintf("↓ %s 远端有 %d 个新提交尚未拉取（按 P 执行 git pull）", r.Name, msg.status.Behind)
+					m.statusErr = false
+				}
+			}
+		}
+		return m, nil
+
+	case gitPullResultMsg:
+		if msg.repoIdx >= 0 && msg.repoIdx < len(m.repos) {
+			r := m.repos[msg.repoIdx]
+			r.Pulling = false
+			if msg.err != nil {
+				m.statusMsg = fmt.Sprintf("git pull 失败 (%s): %v", r.Name, msg.err)
+				m.statusErr = true
+			} else {
+				r.Remote.Behind = 0
+				m.reloadRepo(msg.repoIdx)
+				m.statusMsg = fmt.Sprintf("✓ %s 拉取完成，已刷新提交列表", r.Name)
+				m.statusErr = false
 			}
 		}
 		return m, nil
@@ -527,6 +628,32 @@ func (m Model) updateListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "R":
 		m.regenerateAll()
+	case "P":
+		r := m.activeRepo()
+		if r != nil {
+			if r.Pulling {
+				m.statusMsg = fmt.Sprintf("正在为 %s 执行 git pull，请稍候…", r.Name)
+				m.statusErr = false
+				return m, nil
+			}
+			r.Pulling = true
+			m.statusMsg = fmt.Sprintf("正在为 %s 执行 git pull…", r.Name)
+			m.statusErr = false
+			return m, pullRepoCmd(m.activeIdx, r.Root)
+		}
+	case "F":
+		var cmds []tea.Cmd
+		for i, r := range m.repos {
+			if !r.Fetching && !r.Pulling {
+				r.Fetching = true
+				cmds = append(cmds, fetchRemoteCmd(i, r.Root, true))
+			}
+		}
+		if len(cmds) > 0 {
+			m.statusMsg = "正在 fetch 检查远端更新…"
+			m.statusErr = false
+			return m, tea.Batch(cmds...)
+		}
 	case "e":
 		m.manualExport()
 	}

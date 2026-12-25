@@ -139,6 +139,18 @@ var (
 				Foreground(lipgloss.Color("#FFFFFF")).
 				Background(lipgloss.Color("#DC2626")).
 				Padding(0, 1)
+
+	remoteBehindTabStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(lipgloss.Color("#0C4A6E")).
+				Background(lipgloss.Color("#38BDF8")).
+				Padding(0, 1)
+
+	remoteBannerStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(lipgloss.Color("#FEF3C7")).
+				Background(lipgloss.Color("#92400E")).
+				Padding(0, 1)
 )
 
 func renderTypeBadge(changeType string) string {

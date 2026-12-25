@@ -279,3 +279,34 @@ func TestContextualHelpModal(t *testing.T) {
 		t.Fatalf("expected closing help to stay in detailMode, help=%v detail=%v", m.helpMode, m.detailMode)
 	}
 }
+
+func TestRemoteBehindBannerAndPull(t *testing.T) {
+	m := sampleModel()
+
+	// Receive remoteStatusMsg indicating 3 commits behind origin/main.
+	updated, _ := m.Update(remoteStatusMsg{
+		repoIdx: 0,
+		status:  git.RemoteStatus{Upstream: "origin/main", Behind: 3},
+	})
+	m = updated.(Model)
+
+	view := m.View()
+	if !strings.Contains(view, "origin/main") || !strings.Contains(view, "3 个新提交") || !strings.Contains(view, "按 P 执行 git pull") {
+		t.Fatalf("expected remote update banner in view, got:\n%s", view)
+	}
+
+	// Press 'P' to trigger async git pull.
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("P")})
+	m = updated.(Model)
+	if !m.activeRepo().Pulling || cmd == nil {
+		t.Fatalf("expected Pulling=true and non-nil pull cmd on P")
+	}
+
+	// Simulate pull completion.
+	updated, _ = m.Update(gitPullResultMsg{repoIdx: 0, output: "Updating..."})
+	m = updated.(Model)
+	if m.activeRepo().Pulling || m.activeRepo().Remote.Behind != 0 {
+		t.Fatalf("expected Pulling=false and Behind=0 after pull result, pulling=%v behind=%d",
+			m.activeRepo().Pulling, m.activeRepo().Remote.Behind)
+	}
+}

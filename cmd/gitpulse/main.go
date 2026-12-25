@@ -189,6 +189,7 @@ func main() {
 		Watcher:             primaryWatcher,
 		Repos:               targets,
 		BackgroundSummarize: cfg.ShouldBackgroundSummarize(),
+		FetchInterval:       time.Duration(cfg.FetchInterval()) * time.Second,
 		Limit:               cfg.Limit,
 		FirstParent:         *firstParentFlag,
 		ModelName:           summarizer.ModelName(),

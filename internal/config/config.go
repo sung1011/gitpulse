@@ -62,9 +62,18 @@ type Config struct {
 	OutputFile          string       `yaml:"output_file"`
 	DBPath              string       `yaml:"db_path"`
 	Language            string       `yaml:"language"`
-	ExcludePatterns     []string     `yaml:"exclude_patterns"`
-	Repos               []RepoConfig `yaml:"repos"`
-	BackgroundSummarize *bool        `yaml:"background_summarize"`
+	ExcludePatterns      []string     `yaml:"exclude_patterns"`
+	Repos                []RepoConfig `yaml:"repos"`
+	BackgroundSummarize  *bool        `yaml:"background_summarize"`
+	FetchIntervalSeconds *int         `yaml:"fetch_interval_seconds"`
+}
+
+// FetchInterval returns the periodic remote fetch interval in seconds (default 60; <=0 disables auto-fetch).
+func (c Config) FetchInterval() int {
+	if c.FetchIntervalSeconds == nil {
+		return 60
+	}
+	return *c.FetchIntervalSeconds
 }
 
 // ShouldBackgroundSummarize returns whether secondary repos summarize new commits in the background (default true).
@@ -236,6 +245,9 @@ func Load(configPath string) (Config, error) {
 			}
 			if fileCfg.BackgroundSummarize != nil {
 				cfg.BackgroundSummarize = fileCfg.BackgroundSummarize
+			}
+			if fileCfg.FetchIntervalSeconds != nil {
+				cfg.FetchIntervalSeconds = fileCfg.FetchIntervalSeconds
 			}
 			if fileCfg.DBPath != "" {
 				cfg.DBPath = ExpandPath(fileCfg.DBPath)
