@@ -446,9 +446,20 @@ func (m Model) updateListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 	case "n":
 		m.jumpToNextUnread()
-	case "1":
+	case "tab", "]":
 		if len(m.repos) > 1 {
-			m.switchRepo(0)
+			m.switchRepo((m.activeIdx + 1) % len(m.repos))
+		}
+	case "shift+tab", "[":
+		if len(m.repos) > 1 {
+			m.switchRepo((m.activeIdx - 1 + len(m.repos)) % len(m.repos))
+		}
+	case "1", "2", "3", "4", "5", "6", "7", "8", "9":
+		if len(m.repos) > 1 {
+			idx := int(msg.String()[0] - '1')
+			if idx >= 0 && idx < len(m.repos) {
+				m.switchRepo(idx)
+			}
 		}
 	case "up", "k":
 		if m.cursor > 0 {

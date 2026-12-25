@@ -112,6 +112,33 @@ var (
 	pickerTitleStyle = lipgloss.NewStyle().
 				Bold(true).
 				Foreground(lipgloss.Color("#38BDF8"))
+
+	tabBarStyle = lipgloss.NewStyle().
+			Background(lipgloss.Color("#0F172A")).
+			Padding(0, 1)
+
+	activeTabStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#F8FAFC")).
+			Background(lipgloss.Color("#2563EB")).
+			Padding(0, 1)
+
+	inactiveTabStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#94A3B8")).
+				Background(lipgloss.Color("#1E293B")).
+				Padding(0, 1)
+
+	unreadTabStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#10B981")).
+			Background(lipgloss.Color("#1E293B")).
+			Padding(0, 1)
+
+	highRiskTabStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(lipgloss.Color("#FFFFFF")).
+				Background(lipgloss.Color("#DC2626")).
+				Padding(0, 1)
 )
 
 func renderTypeBadge(changeType string) string {

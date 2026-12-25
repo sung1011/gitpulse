@@ -201,43 +201,51 @@ func TestMultiRepoUnreadPulseAndPicker(t *testing.T) {
 	m.repos[2].UnreadCount = 1
 	m.repos[2].UnreadHighRisk = true
 
-	// Header should show both pulse pills while staying on primary server.
+	// Tab bar should show numbered tabs and unread badges while staying on primary server.
 	view := m.View()
-	if !strings.Contains(view, "server") || !strings.Contains(view, "client +2") || !strings.Contains(view, "proto +1") {
-		t.Fatalf("expected header pulse pills for client and proto, got:\n%s", view)
+	if !strings.Contains(view, "1 server") || !strings.Contains(view, "2 client ●+2") || !strings.Contains(view, "3 proto ⚠+1") {
+		t.Fatalf("expected tab bar with unread badges for client and proto, got:\n%s", view)
 	}
 
-	// Pressing 'n' should jump to highest-priority unread repo (proto, due to high risk).
-	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
+	// Pressing Tab switches to next tab (client) and clears its unread count.
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyTab})
+	m = updated.(Model)
+	if m.activeRepo().Name != "client" || m.repos[1].UnreadCount != 0 {
+		t.Fatalf("expected Tab to switch to client and clear unread, active=%s unread=%d", m.activeRepo().Name, m.repos[1].UnreadCount)
+	}
+
+	// Pressing '3' jumps directly to tab 3 (proto) and clears its unread count.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("3")})
 	m = updated.(Model)
 	if m.activeRepo().Name != "proto" || m.repos[2].UnreadCount != 0 {
-		t.Fatalf("expected 'n' to jump to proto and clear unread, active=%s unread=%d", m.activeRepo().Name, m.repos[2].UnreadCount)
+		t.Fatalf("expected '3' to jump to proto and clear unread, active=%s unread=%d", m.activeRepo().Name, m.repos[2].UnreadCount)
 	}
 
-	// Pressing '1' should jump immediately back to primary repo (server).
+	// Pressing '1' jumps back to tab 1 (server).
 	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("1")})
 	m = updated.(Model)
 	if m.activeRepo().Name != "server" {
 		t.Fatalf("expected '1' to return to primary server, active=%s", m.activeRepo().Name)
 	}
 
-	// Pressing 'p' opens Repo Picker with unread client ranked first.
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
+	// Re-mark client unread and verify 'n' jumps directly to unread repo.
+	m.repos[1].UnreadCount = 2
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("n")})
 	m = updated.(Model)
-	if !m.pickerMode {
-		t.Fatal("expected 'p' to open pickerMode")
-	}
-	pickerView := m.View()
-	if !strings.Contains(pickerView, "切换监控仓库") || !strings.Contains(pickerView, "client") {
-		t.Fatalf("expected picker modal content, got:\n%s", pickerView)
+	if m.activeRepo().Name != "client" || m.repos[1].UnreadCount != 0 {
+		t.Fatalf("expected 'n' to jump to unread client, active=%s unread=%d", m.activeRepo().Name, m.repos[1].UnreadCount)
 	}
 
-	// Pressing Enter selects the top ranked repo (client, which still has 2 unread).
-	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	// Pressing 'p' still opens Repo Picker modal.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("p")})
 	m = updated.(Model)
-	if m.pickerMode || m.activeRepo().Name != "client" || m.repos[1].UnreadCount != 0 {
-		t.Fatalf("expected Enter in picker to switch to client and clear unread, picker=%v active=%s unread=%d",
-			m.pickerMode, m.activeRepo().Name, m.repos[1].UnreadCount)
+	if !m.pickerMode || !strings.Contains(m.View(), "切换监控仓库") {
+		t.Fatalf("expected 'p' to open pickerMode")
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+	if m.pickerMode {
+		t.Fatal("expected Esc to close pickerMode")
 	}
 }
 

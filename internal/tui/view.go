@@ -39,14 +39,20 @@ func (m Model) View() string {
 
 	var sections []string
 
-	// 1. Header bar with right-aligned unread pulse pills (no tab bar!).
+	// 1. Header bar.
 	sections = append(sections, m.renderHeader(r, w))
 
-	// 2. Optional search / filter bar.
-	visible := m.visibleCommits()
+	// 2. Multi-repo Tab bar (hidden in single-repo mode).
 	extraBarHeight := 0
+	if len(m.repos) > 1 {
+		extraBarHeight++
+		sections = append(sections, m.renderTabBar(w))
+	}
+
+	// 3. Optional search / filter bar.
+	visible := m.visibleCommits()
 	if m.searching || m.filterQuery != "" {
-		extraBarHeight = 1
+		extraBarHeight++
 		countBadge := badgeDimStyle.Render(fmt.Sprintf(" (%d/%d)", len(visible), len(r.Commits)))
 		if m.searching {
 			sections = append(sections, searchBarStyle.Width(w).Render(m.searchInput.View()+countBadge))
@@ -57,7 +63,7 @@ func (m Model) View() string {
 		}
 	}
 
-	// 3. Layout budget: header(1) + searchBar(0|1) + detailBox(9) + status(1) + footer(1) + gaps
+	// 4. Layout budget: header(1) + tabBar(0|1) + searchBar(0|1) + detailBox(9) + status(1) + footer(1) + gaps
 	detailHeight := 9
 	listHeight := h - detailHeight - 5 - extraBarHeight
 	if listHeight < 4 {
@@ -67,7 +73,7 @@ func (m Model) View() string {
 	sections = append(sections, m.renderList(r, visible, w, listHeight))
 	sections = append(sections, m.renderDetail(r, visible, w, detailHeight))
 
-	// 4. Status line & footer.
+	// 5. Status line & footer.
 	sections = append(sections, m.renderStatusLine())
 
 	exportHint := "e 导出"
@@ -76,7 +82,7 @@ func (m Model) View() string {
 	}
 	multiHint := ""
 	if len(m.repos) > 1 {
-		multiHint = " • n 未读 • 1 主仓 • p 选仓"
+		multiHint = " • Tab/1-9 切仓 • n 未读"
 	}
 	footer := fmt.Sprintf("j/k u/d 翻页 • Enter Diff • / 搜索 • y 复制 • r/R 重总结%s • %s • ? 帮助 • q 退出", multiHint, exportHint)
 	sections = append(sections, footerStyle.Render(footer))
@@ -89,9 +95,7 @@ func (m Model) renderHeader(r *repoState, width int) string {
 	if m.chronological {
 		orderTag = "最早"
 	}
-	right := m.renderPulsePills()
-	rightW := lipgloss.Width(right)
-	avail := width - 2 // headerStyle horizontal padding (1 left + 1 right)
+	avail := width - 2
 
 	candidates := []string{
 		fmt.Sprintf("GitPulse · %s (%s) | %s | %s | %s", r.Name, r.Branch, m.opts.ModelName, orderTag, badgeLiveStyle.Render("● LIVE")),
@@ -102,54 +106,42 @@ func (m Model) renderHeader(r *repoState, width int) string {
 
 	left := candidates[len(candidates)-1]
 	for _, c := range candidates {
-		if right == "" {
-			if lipgloss.Width(c) <= avail {
-				left = c
-				break
-			}
-		} else if lipgloss.Width(c)+2+rightW <= avail {
+		if lipgloss.Width(c) <= avail {
 			left = c
 			break
 		}
 	}
-
-	if right == "" {
-		return headerStyle.Width(width).Render(left)
-	}
-
-	gap := avail - lipgloss.Width(left) - rightW
-	if gap < 1 {
-		gap = 1
-	}
-	return headerStyle.Width(width).Render(left + strings.Repeat(" ", gap) + right)
+	return headerStyle.Width(width).Render(left)
 }
 
-func (m Model) renderPulsePills() string {
-	if len(m.repos) <= 1 {
-		return ""
-	}
-
-	var highPills, normalPills []string
-	for i, other := range m.repos {
-		if i == m.activeIdx || other.UnreadCount == 0 {
-			continue
+func (m Model) renderTabBar(width int) string {
+	var tabs []string
+	usedW := 2 // tabBarStyle horizontal padding
+	for i, r := range m.repos {
+		num := ""
+		if i < 9 {
+			num = fmt.Sprintf("%d ", i+1)
 		}
-		if other.UnreadHighRisk {
-			highPills = append(highPills, pulseHighPillStyle.Render(fmt.Sprintf("⚠ %s +%d", other.Name, other.UnreadCount)))
-		} else {
-			normalPills = append(normalPills, pulseNormalPillStyle.Render(fmt.Sprintf("● %s +%d", other.Name, other.UnreadCount)))
+		var rendered string
+		switch {
+		case i == m.activeIdx:
+			rendered = activeTabStyle.Render(fmt.Sprintf("%s%s", num, r.Name))
+		case r.UnreadCount > 0 && r.UnreadHighRisk:
+			rendered = highRiskTabStyle.Render(fmt.Sprintf("%s%s ⚠+%d", num, r.Name, r.UnreadCount))
+		case r.UnreadCount > 0:
+			rendered = unreadTabStyle.Render(fmt.Sprintf("%s%s ●+%d", num, r.Name, r.UnreadCount))
+		default:
+			rendered = inactiveTabStyle.Render(fmt.Sprintf("%s%s", num, r.Name))
 		}
+		tabW := lipgloss.Width(rendered) + 1
+		if usedW+tabW > width-4 && len(tabs) > 0 && i > m.activeIdx {
+			tabs = append(tabs, badgeDimStyle.Render(fmt.Sprintf("+%d", len(m.repos)-i)))
+			break
+		}
+		tabs = append(tabs, rendered)
+		usedW += tabW
 	}
-
-	pills := append(highPills, normalPills...)
-	if len(pills) > 0 {
-		return strings.Join(pills, " ")
-	}
-
-	if !m.activeRepo().IsPrimary && len(m.repos) > 0 {
-		return badgeDimStyle.Render(fmt.Sprintf("[1 回 %s]  +%d repos", m.repos[0].Name, len(m.repos)-1))
-	}
-	return badgeDimStyle.Render(fmt.Sprintf("+%d repos", len(m.repos)-1))
+	return tabBarStyle.Width(width).Render(strings.Join(tabs, " "))
 }
 
 func (m Model) renderRepoPicker(width, height int) string {
@@ -294,9 +286,10 @@ func (m Model) renderHelpModal(width, height int) string {
 		}
 		if len(m.repos) > 1 {
 			items = append(items,
-				helpItem{"n", "一键直达下一个有未读更新的副仓（高风险优先）"},
-				helpItem{"1", "一键秒回主仓"},
-				helpItem{"p", "弹出仓库切换浮层（Repo Picker）"},
+				helpItem{"Tab / Shift+Tab", "切换下一个 / 上一个仓库标签页（也支持 ] / [）"},
+				helpItem{"1 ~ 9", "直接跳转到对应序号的仓库标签页"},
+				helpItem{"n", "一键直达下一个有未读更新的仓库（高风险优先）"},
+				helpItem{"p", "弹出仓库切换浮层（预览所有仓库最新摘要）"},
 			)
 		}
 		items = append(items,
