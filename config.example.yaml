@@ -1,0 +1,37 @@
+# GitPulse 配置文件模板
+# 复制到本机用户目录（不会进入你的 Git 仓库）：
+#   mkdir -p ~/.config/gitpulse
+#   cp config.example.yaml ~/.config/gitpulse/config.yaml
+#   chmod 600 ~/.config/gitpulse/config.yaml
+
+# New API（或其他 OpenAI 兼容网关）地址，带不带 /v1 均可自动兼容
+base_url: "https://your-newapi-domain.com/v1"
+
+# 你的 API 令牌（请勿将填写真实密钥的文件提交到 Git 仓库）
+api_key: "sk-your-api-key"
+
+# 使用的模型名（需与 New API 后台配置的模型名一致）
+model: "gemini-2.5-flash"
+
+# 终端展示最近多少条 commit（默认 20）
+limit: 20
+
+# 发送给 AI 的最大 diff 字符数（超长自动截断，默认 12000）
+max_diff_chars: 12000
+
+# 后台并发总结数（默认 3，防止 git pull 大量提交时触发限流）
+concurrency: 3
+
+# 摘要输出语言（zh-CN 或 en）
+language: "zh-CN"
+
+# 可选：每次生成新总结后自动同步持久化到本地 Markdown 或 JSON 文件
+# output_file: "./gitpulse-summary.md"
+
+# 可选：自定义 SQLite 缓存数据库路径（默认 ~/.local/share/gitpulse/gitpulse.db）
+# db_path: "~/.local/share/gitpulse/gitpulse.db"
+
+# 可选：额外排除的文件匹配模式（默认已自动排除常见 lock 文件、dist/、vendor/ 等）
+# exclude_patterns:
+#   - "*.pb.go"
+#   - "generated/*"

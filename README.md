@@ -48,19 +48,27 @@ git pulse
 
 > 如果是本机自建的 New API（默认端口 `3000`），`NEWAPI_BASE_URL` 默认就是 `http://localhost:3000/v1`，只需设置 `NEWAPI_API_KEY` 即可。
 
-### 2. 使用配置文件（推荐长期使用）
+### 2. 使用配置文件（推荐长期使用，支持 YAML / TOML）
 
-创建 `~/.config/gitpulse/config.toml`：
+可直接复制仓库里的模板文件 `config.example.yaml` 到 `~/.config/gitpulse/config.yaml`：
 
-```toml
-base_url = "https://你的-newapi-域名/v1"
-api_key = "sk-你的-newapi-令牌"
-model = "gemini-2.5-flash"
-limit = 20
-max_diff_chars = 12000
-concurrency = 3
-language = "zh-CN"
-# output_file = "./gitpulse-summary.md"
+```bash
+mkdir -p ~/.config/gitpulse
+cp config.example.yaml ~/.config/gitpulse/config.yaml
+chmod 600 ~/.config/gitpulse/config.yaml
+```
+
+文件内容示例：
+
+```yaml
+base_url: "https://你的-newapi-域名/v1"
+api_key: "sk-你的-newapi-令牌"
+model: "gemini-2.5-flash"
+limit: 20
+max_diff_chars: 12000
+concurrency: 3
+language: "zh-CN"
+# output_file: "./gitpulse-summary.md"
 ```
 
 ### 3. 其他 OpenAI 兼容模型（Gemini 直连 / OpenAI / DeepSeek / 本地 Ollama）

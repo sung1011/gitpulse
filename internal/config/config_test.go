@@ -68,4 +68,22 @@ model = "claude-sonnet-4"
 	if cfg2.BaseURL != "https://relay.example.com/v1" || cfg2.APIKey != "sk-from-toml" || cfg2.Model != "claude-sonnet-4" {
 		t.Fatalf("unexpected toml config: %+v", cfg2)
 	}
+
+	yamlPath := filepath.Join(t.TempDir(), "config.yaml")
+	yamlContent := `
+base_url: https://yaml-relay.example.com
+api_key: sk-from-yaml
+model: gemini-2.5-flash
+limit: 15
+`
+	if err := os.WriteFile(yamlPath, []byte(yamlContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg3, err := Load(yamlPath)
+	if err != nil {
+		t.Fatalf("Load(yaml) failed: %v", err)
+	}
+	if cfg3.BaseURL != "https://yaml-relay.example.com/v1" || cfg3.APIKey != "sk-from-yaml" || cfg3.Model != "gemini-2.5-flash" || cfg3.Limit != 15 {
+		t.Fatalf("unexpected yaml config: %+v", cfg3)
+	}
 }

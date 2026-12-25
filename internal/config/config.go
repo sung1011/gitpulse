@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/BurntSushi/toml"
+	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -19,16 +20,16 @@ const (
 
 // Config holds runtime settings for gitpulse.
 type Config struct {
-	APIKey          string   `toml:"api_key"`
-	BaseURL         string   `toml:"base_url"`
-	Model           string   `toml:"model"`
-	Limit           int      `toml:"limit"`
-	MaxDiffChars    int      `toml:"max_diff_chars"`
-	Concurrency     int      `toml:"concurrency"`
-	OutputFile      string   `toml:"output_file"`
-	DBPath          string   `toml:"db_path"`
-	Language        string   `toml:"language"`
-	ExcludePatterns []string `toml:"exclude_patterns"`
+	APIKey          string   `yaml:"api_key" toml:"api_key"`
+	BaseURL         string   `yaml:"base_url" toml:"base_url"`
+	Model           string   `yaml:"model" toml:"model"`
+	Limit           int      `yaml:"limit" toml:"limit"`
+	MaxDiffChars    int      `yaml:"max_diff_chars" toml:"max_diff_chars"`
+	Concurrency     int      `yaml:"concurrency" toml:"concurrency"`
+	OutputFile      string   `yaml:"output_file" toml:"output_file"`
+	DBPath          string   `yaml:"db_path" toml:"db_path"`
+	Language        string   `yaml:"language" toml:"language"`
+	ExcludePatterns []string `yaml:"exclude_patterns" toml:"exclude_patterns"`
 }
 
 // DefaultConfig returns sensible defaults tuned for New API (OpenAI-compatible gateway).
@@ -55,15 +56,48 @@ func defaultDBPath() string {
 	return filepath.Join(home, ".local", "share", "gitpulse", "gitpulse.db")
 }
 
-func defaultConfigFilePath() string {
+func defaultConfigDir() string {
 	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
-		return filepath.Join(xdg, "gitpulse", "config.toml")
+		return filepath.Join(xdg, "gitpulse")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".config", "gitpulse", "config.toml")
+	return filepath.Join(home, ".config", "gitpulse")
+}
+
+func findDefaultConfigFile() string {
+	dir := defaultConfigDir()
+	if dir == "" {
+		return ""
+	}
+	for _, name := range []string{"config.yaml", "config.yml", "config.toml"} {
+		candidate := filepath.Join(dir, name)
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+	}
+	return ""
+}
+
+func decodeConfigFile(path string) (Config, error) {
+	var fileCfg Config
+	ext := strings.ToLower(filepath.Ext(path))
+	if ext == ".toml" {
+		if _, err := toml.DecodeFile(path, &fileCfg); err != nil {
+			return fileCfg, err
+		}
+		return fileCfg, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return fileCfg, err
+	}
+	if err := yaml.Unmarshal(data, &fileCfg); err != nil {
+		return fileCfg, err
+	}
+	return fileCfg, nil
 }
 
 // NormalizeBaseURL appends /v1 when a New API base URL has no path (e.g. https://api.example.com).
@@ -82,14 +116,14 @@ func NormalizeBaseURL(raw string) string {
 	return trimmed
 }
 
-// Load reads configuration from optional TOML file and environment variables.
-// Priority: GITPULSE_* > NEWAPI_* > OPENAI_* / GEMINI_* > config.toml > defaults.
+// Load reads configuration from optional YAML/TOML file and environment variables.
+// Priority: GITPULSE_* > NEWAPI_* > OPENAI_* / GEMINI_* > config file > defaults.
 func Load(configPath string) (Config, error) {
 	cfg := DefaultConfig()
 
 	path := configPath
 	if path == "" {
-		path = defaultConfigFilePath()
+		path = findDefaultConfigFile()
 	}
 
 	fileHasBaseURL := false
@@ -97,8 +131,8 @@ func Load(configPath string) (Config, error) {
 
 	if path != "" {
 		if _, err := os.Stat(path); err == nil {
-			var fileCfg Config
-			if _, err := toml.DecodeFile(path, &fileCfg); err != nil {
+			fileCfg, err := decodeConfigFile(path)
+			if err != nil {
 				return cfg, err
 			}
 			if fileCfg.APIKey != "" {
