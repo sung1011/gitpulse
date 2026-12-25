@@ -1,10 +1,10 @@
 # GitPulse
 
-一个轻量的终端 Git 实时监控与 AI 摘要工具（Go + Bubble Tea + SQLite）。
+一个轻量的终端 Git 实时监控与 AI 摘要工具（Go + Bubble Tea + JSON）。
 
 - **实时监听新提交与拉取**：无侵入监听 `.git/logs/HEAD`，每次 `git commit`、`git pull`、`git merge`、`git rebase` 自动触发异步 AI 总结（不冲突 `husky` 等项目 Hooks）。
 - **最近 20 条时间线视图**：在终端分栏展示最近 20 条 commit 的时间、作者与 AI 一句话总结，支持一键切换正序/倒序与查看改动要点。
-- **本地持久化与导出**：自动以 `commit_hash` 为主键缓存到 SQLite（不重复消耗 Token），并支持自动同步或一键导出到本地 Markdown / JSON 文件。
+- **本地持久化与导出**：自动以 JSON 文件缓存当前列表的 AI 总结（默认 `~/.local/share/gitpulse/gitpulse.json`，不重复消耗 Token），并支持自动同步或一键导出到本地 Markdown / JSON 文件。
 
 ---
 

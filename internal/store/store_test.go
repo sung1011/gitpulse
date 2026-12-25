@@ -11,18 +11,18 @@ import (
 	"github.com/sung1011/gitpulse/internal/git"
 )
 
-func TestSQLiteAndExport(t *testing.T) {
+func TestJSONStorePruneAndExport(t *testing.T) {
 	dir := t.TempDir()
-	dbPath := filepath.Join(dir, "gitpulse.db")
+	storePath := filepath.Join(dir, "gitpulse.json")
 
-	st, err := Open(dbPath)
+	st, err := Open(storePath)
 	if err != nil {
 		t.Fatalf("Open failed: %v", err)
 	}
 	defer st.Close()
 
 	now := time.Now().Truncate(time.Second)
-	rec := Record{
+	rec1 := Record{
 		RepoPath:    "/tmp/demo",
 		CommitHash:  "1111111111111111111111111111111111111111",
 		ShortHash:   "1111111",
@@ -38,24 +38,50 @@ func TestSQLiteAndExport(t *testing.T) {
 		Model:       "gemini-2.5-flash",
 		CreatedAt:   now,
 	}
-
-	if err := st.Upsert(rec); err != nil {
-		t.Fatalf("Upsert failed: %v", err)
+	recOld := Record{
+		RepoPath:    "/tmp/demo",
+		CommitHash:  "2222222222222222222222222222222222222222",
+		ShortHash:   "2222222",
+		Author:      "Bob",
+		CommittedAt: now.Add(-time.Hour),
+		RawMessage:  "chore: old commit",
+		ChangeType:  "chore",
+		RiskLevel:   "low",
+		Brief:       "旧提交应被裁剪",
+		Model:       "gemini-2.5-flash",
+		CreatedAt:   now,
 	}
 
-	got, err := st.GetMany("/tmp/demo", []string{rec.CommitHash})
+	if err := st.Upsert(rec1); err != nil {
+		t.Fatalf("Upsert rec1 failed: %v", err)
+	}
+	if err := st.Upsert(recOld); err != nil {
+		t.Fatalf("Upsert recOld failed: %v", err)
+	}
+
+	// Prune to keep only rec1 (current list).
+	if err := st.PruneRepo("/tmp/demo", []string{rec1.CommitHash}); err != nil {
+		t.Fatalf("PruneRepo failed: %v", err)
+	}
+
+	// Re-open from disk to verify persistence and pruning.
+	st2, err := Open(storePath)
+	if err != nil {
+		t.Fatalf("Re-open failed: %v", err)
+	}
+	got, err := st2.GetMany("/tmp/demo", []string{rec1.CommitHash, recOld.CommitHash})
 	if err != nil {
 		t.Fatalf("GetMany failed: %v", err)
 	}
-	if len(got) != 1 || got[rec.CommitHash].Brief != "新增用户登录功能" || got[rec.CommitHash].ChangeType != "feat" || got[rec.CommitHash].RiskLevel != "high" {
-		t.Fatalf("unexpected cached record: %+v", got)
+	if len(got) != 1 || got[rec1.CommitHash].Brief != "新增用户登录功能" || got[rec1.CommitHash].ChangeType != "feat" || got[rec1.CommitHash].RiskLevel != "high" {
+		t.Fatalf("unexpected cached records after prune: %+v", got)
 	}
 
 	commits := []git.Commit{
 		{
-			Hash:      rec.CommitHash,
-			ShortHash: rec.ShortHash,
-			Author:    rec.Author,
+			Hash:      rec1.CommitHash,
+			ShortHash: rec1.ShortHash,
+			Author:    rec1.Author,
 			Date:      now,
 			Subject:   "feat: add login",
 		},

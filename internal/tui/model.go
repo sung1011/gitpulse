@@ -920,6 +920,7 @@ func (m *Model) reloadRepo(idx int) {
 	}
 
 	if m.opts.Store != nil {
+		_ = m.opts.Store.PruneRepo(r.Root, hashes)
 		cached, err := m.opts.Store.GetMany(r.Root, hashes)
 		if err == nil {
 			for h, rec := range cached {

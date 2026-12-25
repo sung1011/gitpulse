@@ -81,9 +81,9 @@ func main() {
 		primaryName = filepath.Base(primaryRoot)
 	}
 
-	st, err := store.Open(cfg.DBPath)
+	st, err := store.Open(cfg.StorePath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "gitpulse: open sqlite store (%s): %v\n", cfg.DBPath, err)
+		fmt.Fprintf(os.Stderr, "gitpulse: open json store (%s): %v\n", cfg.StorePath, err)
 		os.Exit(1)
 	}
 	defer st.Close()
@@ -226,6 +226,8 @@ func runOneShot(
 	for i, c := range commits {
 		hashes[i] = c.Hash
 	}
+
+	_ = st.PruneRepo(repoRoot, hashes)
 
 	records, err := st.GetMany(repoRoot, hashes)
 	if err != nil {

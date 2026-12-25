@@ -28,8 +28,8 @@ language: "zh-CN"
 # 可选：每次生成新总结后自动同步持久化到本地 Markdown 或 JSON 文件
 # output_file: "./gitpulse-summary.md"
 
-# 可选：自定义 SQLite 缓存数据库路径（默认 ~/.local/share/gitpulse/gitpulse.db）
-# db_path: "~/.local/share/gitpulse/gitpulse.db"
+# 可选：自定义本地 JSON 持久化缓存文件路径（默认 ~/.local/share/gitpulse/gitpulse.json，仅保留当前列表记录）
+# store_path: "~/.local/share/gitpulse/gitpulse.json"
 
 # 可选：额外排除的文件匹配模式（默认已自动排除常见 lock 文件、dist/、vendor/ 等）
 # exclude_patterns:

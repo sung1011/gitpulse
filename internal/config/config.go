@@ -59,9 +59,9 @@ type Config struct {
 	Limit               int          `yaml:"limit"`
 	MaxDiffChars        int          `yaml:"max_diff_chars"`
 	Concurrency         int          `yaml:"concurrency"`
-	OutputFile          string       `yaml:"output_file"`
-	DBPath              string       `yaml:"db_path"`
-	Language            string       `yaml:"language"`
+	OutputFile           string       `yaml:"output_file"`
+	StorePath            string       `yaml:"store_path"`
+	Language             string       `yaml:"language"`
 	ExcludePatterns      []string     `yaml:"exclude_patterns"`
 	Repos                []RepoConfig `yaml:"repos"`
 	BackgroundSummarize  *bool        `yaml:"background_summarize"`
@@ -112,20 +112,20 @@ func DefaultConfig() Config {
 		Limit:        20,
 		MaxDiffChars: 12000,
 		Concurrency:  3,
-		DBPath:       defaultDBPath(),
+		StorePath:    defaultStorePath(),
 		Language:     "zh-CN",
 	}
 }
 
-func defaultDBPath() string {
+func defaultStorePath() string {
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
-		return filepath.Join(xdg, "gitpulse", "gitpulse.db")
+		return filepath.Join(xdg, "gitpulse", "gitpulse.json")
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return "gitpulse.db"
+		return "gitpulse.json"
 	}
-	return filepath.Join(home, ".local", "share", "gitpulse", "gitpulse.db")
+	return filepath.Join(home, ".local", "share", "gitpulse", "gitpulse.json")
 }
 
 func defaultConfigDir() string {
@@ -223,8 +223,8 @@ func Load(configPath string) (Config, error) {
 			if fileCfg.OutputFile != "" {
 				cfg.OutputFile = fileCfg.OutputFile
 			}
-			if fileCfg.DBPath != "" {
-				cfg.DBPath = fileCfg.DBPath
+			if fileCfg.StorePath != "" {
+				cfg.StorePath = ExpandPath(fileCfg.StorePath)
 			}
 			if fileCfg.Language != "" {
 				cfg.Language = fileCfg.Language
@@ -248,9 +248,6 @@ func Load(configPath string) (Config, error) {
 			}
 			if fileCfg.FetchIntervalSeconds != nil {
 				cfg.FetchIntervalSeconds = fileCfg.FetchIntervalSeconds
-			}
-			if fileCfg.DBPath != "" {
-				cfg.DBPath = ExpandPath(fileCfg.DBPath)
 			}
 		} else if configPath != "" {
 			return cfg, err
@@ -289,8 +286,8 @@ func Load(configPath string) (Config, error) {
 		cfg.Model = v
 	}
 
-	if v := os.Getenv("GITPULSE_DB_PATH"); v != "" {
-		cfg.DBPath = v
+	if v := os.Getenv("GITPULSE_STORE_PATH"); v != "" {
+		cfg.StorePath = ExpandPath(v)
 	}
 	if v := os.Getenv("GITPULSE_OUTPUT"); v != "" {
 		cfg.OutputFile = v

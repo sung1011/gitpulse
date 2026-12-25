@@ -1,7 +1,4 @@
 /gitpulse
 /git-pulse
-*.db
-*.db-shm
-*.db-wal
 gitpulse-summary.md
 gitpulse-summary.json
