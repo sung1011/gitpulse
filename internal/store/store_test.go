@@ -29,6 +29,9 @@ func TestSQLiteAndExport(t *testing.T) {
 		Author:      "Alice",
 		CommittedAt: now,
 		RawMessage:  "feat: add login",
+		ChangeType:  "feat",
+		RiskLevel:   "high",
+		RiskReason:  "新增鉴权入口",
 		Brief:       "新增用户登录功能",
 		Details:     []string{"实现登录接口", "添加会话校验"},
 		FilesStat:   "auth.go | 42 +++",
@@ -44,7 +47,7 @@ func TestSQLiteAndExport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetMany failed: %v", err)
 	}
-	if len(got) != 1 || got[rec.CommitHash].Brief != "新增用户登录功能" {
+	if len(got) != 1 || got[rec.CommitHash].Brief != "新增用户登录功能" || got[rec.CommitHash].ChangeType != "feat" || got[rec.CommitHash].RiskLevel != "high" {
 		t.Fatalf("unexpected cached record: %+v", got)
 	}
 

@@ -81,7 +81,52 @@ var (
 	diffHeaderStyle = lipgloss.NewStyle().
 			Bold(true).
 			Foreground(lipgloss.Color("#FBBF24"))
+
+	riskHighStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#FFFFFF")).
+			Background(lipgloss.Color("#DC2626"))
+
+	riskMedStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#F59E0B"))
 )
+
+func renderTypeBadge(changeType string) string {
+	label := padOrTruncate(changeType, 8)
+	if changeType == "" {
+		return badgeDimStyle.Render(padOrTruncate("-", 8))
+	}
+	var color string
+	switch changeType {
+	case "feat":
+		color = "#22C55E"
+	case "fix":
+		color = "#FB7185"
+	case "refactor":
+		color = "#A78BFA"
+	case "perf":
+		color = "#06B6D4"
+	case "docs":
+		color = "#38BDF8"
+	case "test":
+		color = "#EAB308"
+	default:
+		color = "#94A3B8"
+	}
+	return lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color(color)).Render(label)
+}
+
+func renderRiskBadge(risk string) string {
+	switch risk {
+	case "high":
+		return riskHighStyle.Render(" ⚠ HIGH ")
+	case "medium":
+		return riskMedStyle.Render("! MED")
+	default:
+		return ""
+	}
+}
 
 func padOrTruncate(s string, width int) string {
 	if width <= 0 {

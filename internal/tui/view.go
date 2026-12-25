@@ -103,8 +103,8 @@ func (m Model) renderList(visible []git.Commit, width, maxRows int) string {
 	}
 	end := min(len(visible), start+maxRows)
 
-	// Column widths: icon(2) + time(12) + hash(8) + author(12) + gaps(6) = 40
-	summaryWidth := width - 42
+	// Column widths: icon(2) + time(11) + hash(7) + author(10) + type(8) + gaps(10) = 48
+	summaryWidth := width - 50
 	if summaryWidth < 16 {
 		summaryWidth = 16
 	}
@@ -115,8 +115,12 @@ func (m Model) renderList(visible []git.Commit, width, maxRows int) string {
 		isSelected := i == m.cursor
 
 		icon := okIconStyle.Render("✓")
+		changeType := ""
+		riskLevel := ""
 		summary := ""
 		if rec, ok := m.records[c.Hash]; ok && rec.Brief != "" {
+			changeType = rec.ChangeType
+			riskLevel = rec.RiskLevel
 			summary = rec.Brief
 		} else if m.pending[c.Hash] {
 			icon = m.spinner.View()
@@ -131,18 +135,40 @@ func (m Model) renderList(visible []git.Commit, width, maxRows int) string {
 
 		timeCol := padOrTruncate(c.Date.Format("01-02 15:04"), 11)
 		hashCol := padOrTruncate(c.ShortHash, 7)
-		authorCol := padOrTruncate(c.Author, 11)
-		sumCol := padOrTruncate(summary, summaryWidth)
+		authorCol := padOrTruncate(c.Author, 10)
+
+		riskPrefixPlain := ""
+		riskPrefixStyled := ""
+		switch riskLevel {
+		case "high":
+			riskPrefixPlain = "[⚠HIGH] "
+			riskPrefixStyled = riskHighStyle.Render("⚠HIGH") + " "
+		case "medium":
+			riskPrefixPlain = "[!MED] "
+			riskPrefixStyled = riskMedStyle.Render("!MED") + " "
+		}
+
+		availSum := summaryWidth - len(riskPrefixPlain)
+		if availSum < 8 {
+			availSum = 8
+		}
+		sumCol := padOrTruncate(summary, availSum)
 
 		if isSelected {
-			plain := fmt.Sprintf(" %s %s  %s  %s  %s", "▶", timeCol, hashCol, authorCol, sumCol)
+			typeColPlain := padOrTruncate(changeType, 8)
+			if changeType == "" {
+				typeColPlain = padOrTruncate("-", 8)
+			}
+			plain := fmt.Sprintf(" %s %s  %s  %s  %s  %s%s", "▶", timeCol, hashCol, authorCol, typeColPlain, riskPrefixPlain, sumCol)
 			rows = append(rows, selectedRowStyle.Width(width).Render(plain))
 		} else {
-			line := fmt.Sprintf(" %s %s  %s  %s  %s",
+			line := fmt.Sprintf(" %s %s  %s  %s  %s  %s%s",
 				icon,
 				timeStyle.Render(timeCol),
 				hashStyle.Render(hashCol),
 				authorStyle.Render(authorCol),
+				renderTypeBadge(changeType),
+				riskPrefixStyled,
 				normalRowStyle.Render(sumCol),
 			)
 			rows = append(rows, line)
@@ -177,7 +203,17 @@ func (m Model) renderDetail(visible []git.Commit, width, maxHeight int) string {
 	))
 
 	if rec, ok := m.records[c.Hash]; ok {
-		lines = append(lines, sectionTitleStyle.Render("AI 总结: ")+rec.Brief)
+		badgeLine := sectionTitleStyle.Render("AI 总结: ")
+		if rec.ChangeType != "" {
+			badgeLine += "[" + renderTypeBadge(rec.ChangeType) + "] "
+		}
+		if rb := renderRiskBadge(rec.RiskLevel); rb != "" {
+			badgeLine += rb + " "
+			if rec.RiskReason != "" {
+				badgeLine += badgeDimStyle.Render("("+rec.RiskReason+") ")
+			}
+		}
+		lines = append(lines, badgeLine+rec.Brief)
 		for _, d := range rec.Details {
 			lines = append(lines, "  • "+d)
 		}
@@ -238,6 +274,18 @@ func (m Model) buildFullDetailContent() string {
 
 	b.WriteString("\n" + sectionTitleStyle.Render("AI 总结:") + "\n")
 	if rec, ok := m.records[c.Hash]; ok {
+		if rec.ChangeType != "" || rec.RiskLevel != "" {
+			meta := "  分类: " + renderTypeBadge(rec.ChangeType)
+			if rb := renderRiskBadge(rec.RiskLevel); rb != "" {
+				meta += "  风险: " + rb
+				if rec.RiskReason != "" {
+					meta += " (" + rec.RiskReason + ")"
+				}
+			} else {
+				meta += "  风险: " + badgeDimStyle.Render("low")
+			}
+			b.WriteString(meta + "\n")
+		}
 		fmt.Fprintf(&b, "  %s (%s)\n", rec.Brief, rec.Model)
 		for _, d := range rec.Details {
 			fmt.Fprintf(&b, "  • %s\n", d)

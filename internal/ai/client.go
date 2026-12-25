@@ -187,8 +187,23 @@ func (m *MockClient) Summarize(ctx context.Context, req SummarizeRequest) (Summa
 		details = append(details, "Diff 较长，已按阈值截断分析")
 	}
 
+	changeType := InferChangeTypeFromSubject(req.Commit.Subject)
+	risk := "low"
+	riskReason := ""
+	lowerSubj := strings.ToLower(req.Commit.Subject)
+	if strings.Contains(lowerSubj, "breaking") || strings.Contains(lowerSubj, "auth") || strings.Contains(lowerSubj, "migrate") {
+		risk = "high"
+		riskReason = "涉及核心/高风险变更"
+	} else if changeType == "refactor" {
+		risk = "medium"
+		riskReason = "代码结构重构"
+	}
+
 	return Summary{
-		Brief:   brief,
-		Details: details,
+		Type:       changeType,
+		Risk:       risk,
+		RiskReason: riskReason,
+		Brief:      brief,
+		Details:    details,
 	}, nil
 }

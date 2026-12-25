@@ -18,6 +18,9 @@ type ExportEntry struct {
 	Author      string   `json:"author"`
 	CommittedAt string   `json:"committed_at"`
 	RawMessage  string   `json:"raw_message"`
+	ChangeType  string   `json:"change_type,omitempty"`
+	RiskLevel   string   `json:"risk_level,omitempty"`
+	RiskReason  string   `json:"risk_reason,omitempty"`
 	Brief       string   `json:"brief"`
 	Details     []string `json:"details,omitempty"`
 	FilesStat   string   `json:"files_stat,omitempty"`
@@ -89,6 +92,9 @@ func renderJSON(repoPath, branch string, commits []git.Commit, records map[strin
 			RawMessage:  c.RawMessage(),
 		}
 		if rec, ok := records[c.Hash]; ok {
+			entry.ChangeType = rec.ChangeType
+			entry.RiskLevel = rec.RiskLevel
+			entry.RiskReason = rec.RiskReason
 			entry.Brief = rec.Brief
 			entry.Details = rec.Details
 			entry.FilesStat = rec.FilesStat
@@ -113,16 +119,31 @@ func renderMarkdown(repoPath, branch string, commits []git.Commit, records map[s
 	fmt.Fprintf(&b, "- **Updated**: %s\n", time.Now().Format("2006-01-02 15:04:05"))
 	fmt.Fprintf(&b, "- **Commits**: %d\n\n", len(commits))
 
-	b.WriteString("| Time | Hash | Author | AI Summary |\n")
-	b.WriteString("| :--- | :--- | :--- | :--- |\n")
+	b.WriteString("| Time | Hash | Type | Risk | Author | AI Summary |\n")
+	b.WriteString("| :--- | :--- | :--- | :--- | :--- | :--- |\n")
 	for _, c := range commits {
 		brief := "_(pending)_"
+		cType := "-"
+		risk := "-"
 		if rec, ok := records[c.Hash]; ok && rec.Brief != "" {
 			brief = escapeMarkdownCell(rec.Brief)
+			if rec.ChangeType != "" {
+				cType = "`" + rec.ChangeType + "`"
+			}
+			switch rec.RiskLevel {
+			case "high":
+				risk = "⚠️ HIGH"
+			case "medium":
+				risk = "⚡ MED"
+			case "low":
+				risk = "low"
+			}
 		}
-		fmt.Fprintf(&b, "| %s | `%s` | %s | %s |\n",
+		fmt.Fprintf(&b, "| %s | `%s` | %s | %s | %s | %s |\n",
 			c.Date.Format("2006-01-02 15:04"),
 			c.ShortHash,
+			cType,
+			risk,
 			escapeMarkdownCell(c.Author),
 			brief,
 		)
@@ -133,6 +154,13 @@ func renderMarkdown(repoPath, branch string, commits []git.Commit, records map[s
 		fmt.Fprintf(&b, "### `%s` %s\n\n", c.ShortHash, c.Subject)
 		fmt.Fprintf(&b, "- **Author**: %s · **Date**: %s\n", c.Author, c.Date.Format("2006-01-02 15:04:05"))
 		if rec, ok := records[c.Hash]; ok {
+			if rec.ChangeType != "" || rec.RiskLevel != "" {
+				line := fmt.Sprintf("- **Type**: `%s` · **Risk**: `%s`", rec.ChangeType, rec.RiskLevel)
+				if rec.RiskReason != "" {
+					line += " (" + rec.RiskReason + ")"
+				}
+				b.WriteString(line + "\n")
+			}
 			if rec.Brief != "" {
 				fmt.Fprintf(&b, "- **AI Brief** (`%s`): %s\n", rec.Model, rec.Brief)
 			}

@@ -140,6 +140,10 @@ func (p *Pool) process(c git.Commit) Result {
 		return Result{CommitHash: c.Hash, Err: err}
 	}
 
+	changeType := sum.Type
+	if changeType == "" {
+		changeType = ai.InferChangeTypeFromSubject(c.Subject)
+	}
 	rec := store.Record{
 		RepoPath:    p.opts.RepoRoot,
 		CommitHash:  c.Hash,
@@ -147,6 +151,9 @@ func (p *Pool) process(c git.Commit) Result {
 		Author:      c.Author,
 		CommittedAt: c.Date,
 		RawMessage:  c.RawMessage(),
+		ChangeType:  changeType,
+		RiskLevel:   sum.Risk,
+		RiskReason:  sum.RiskReason,
 		Brief:       sum.Brief,
 		Details:     sum.Details,
 		FilesStat:   diff.Stat,

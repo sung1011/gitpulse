@@ -20,6 +20,9 @@ type Record struct {
 	Author      string    `json:"author"`
 	CommittedAt time.Time `json:"committed_at"`
 	RawMessage  string    `json:"raw_message"`
+	ChangeType  string    `json:"change_type"`
+	RiskLevel   string    `json:"risk_level"`
+	RiskReason  string    `json:"risk_reason,omitempty"`
 	Brief       string    `json:"brief"`
 	Details     []string  `json:"details"`
 	FilesStat   string    `json:"files_stat"`
@@ -32,7 +35,7 @@ type Store struct {
 	db *sql.DB
 }
 
-// Open opens (and initializes if needed) the SQLite database at dbPath.
+// Open opens (and initializes/migrates if needed) the SQLite database at dbPath.
 func Open(dbPath string) (*Store, error) {
 	if dbPath != ":memory:" {
 		if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
@@ -65,6 +68,9 @@ func Open(dbPath string) (*Store, error) {
 		author        TEXT NOT NULL,
 		committed_at  INTEGER NOT NULL,
 		raw_message   TEXT NOT NULL,
+		change_type   TEXT NOT NULL DEFAULT '',
+		risk_level    TEXT NOT NULL DEFAULT '',
+		risk_reason   TEXT NOT NULL DEFAULT '',
 		brief         TEXT NOT NULL,
 		details_json  TEXT NOT NULL,
 		files_stat    TEXT NOT NULL,
@@ -78,6 +84,19 @@ func Open(dbPath string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		_ = db.Close()
 		return nil, fmt.Errorf("init schema: %w", err)
+	}
+
+	// Seamless schema migration for databases created before change_type / risk columns existed.
+	migrations := []string{
+		"ALTER TABLE commit_summaries ADD COLUMN change_type TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE commit_summaries ADD COLUMN risk_level TEXT NOT NULL DEFAULT ''",
+		"ALTER TABLE commit_summaries ADD COLUMN risk_reason TEXT NOT NULL DEFAULT ''",
+	}
+	for _, m := range migrations {
+		if _, err := db.Exec(m); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			_ = db.Close()
+			return nil, fmt.Errorf("migrate schema: %w", err)
+		}
 	}
 
 	return &Store{db: db}, nil
@@ -108,7 +127,8 @@ func (s *Store) GetMany(repoPath string, hashes []string) (map[string]Record, er
 
 	query := fmt.Sprintf(`
 		SELECT repo_path, commit_hash, short_hash, author, committed_at,
-		       raw_message, brief, details_json, files_stat, model, created_at
+		       raw_message, change_type, risk_level, risk_reason,
+		       brief, details_json, files_stat, model, created_at
 		FROM commit_summaries
 		WHERE repo_path = ? AND commit_hash IN (%s)
 	`, strings.Join(placeholders, ","))
@@ -130,6 +150,9 @@ func (s *Store) GetMany(repoPath string, hashes []string) (map[string]Record, er
 			&rec.Author,
 			&committedUnix,
 			&rec.RawMessage,
+			&rec.ChangeType,
+			&rec.RiskLevel,
+			&rec.RiskReason,
 			&rec.Brief,
 			&detailsJSON,
 			&rec.FilesStat,
@@ -160,13 +183,17 @@ func (s *Store) Upsert(rec Record) error {
 	_, err = s.db.Exec(`
 		INSERT INTO commit_summaries (
 			repo_path, commit_hash, short_hash, author, committed_at,
-			raw_message, brief, details_json, files_stat, model, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			raw_message, change_type, risk_level, risk_reason,
+			brief, details_json, files_stat, model, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(repo_path, commit_hash) DO UPDATE SET
 			short_hash   = excluded.short_hash,
 			author       = excluded.author,
 			committed_at = excluded.committed_at,
 			raw_message  = excluded.raw_message,
+			change_type  = excluded.change_type,
+			risk_level   = excluded.risk_level,
+			risk_reason  = excluded.risk_reason,
 			brief        = excluded.brief,
 			details_json = excluded.details_json,
 			files_stat   = excluded.files_stat,
@@ -179,6 +206,9 @@ func (s *Store) Upsert(rec Record) error {
 		rec.Author,
 		rec.CommittedAt.Unix(),
 		rec.RawMessage,
+		rec.ChangeType,
+		rec.RiskLevel,
+		rec.RiskReason,
 		rec.Brief,
 		string(detailsBytes),
 		rec.FilesStat,

@@ -374,6 +374,12 @@ func (m Model) matchesFilter(c git.Commit, tokens []string) bool {
 	b.WriteString(c.RawMessage())
 	if rec, ok := m.records[c.Hash]; ok {
 		b.WriteByte(' ')
+		b.WriteString(rec.ChangeType)
+		b.WriteByte(' ')
+		b.WriteString(rec.RiskLevel)
+		b.WriteByte(' ')
+		b.WriteString(rec.RiskReason)
+		b.WriteByte(' ')
 		b.WriteString(rec.Brief)
 		for _, d := range rec.Details {
 			b.WriteByte(' ')

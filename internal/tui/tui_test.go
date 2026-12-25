@@ -26,6 +26,9 @@ func sampleModel() Model {
 	m.records["1111111111111111"] = store.Record{
 		CommitHash: "1111111111111111",
 		ShortHash:  "1111111",
+		ChangeType: "feat",
+		RiskLevel:  "high",
+		RiskReason: "修改鉴权逻辑",
 		Brief:      "新增 JWT 鉴权登录接口",
 		Details:    []string{"校验令牌有效期", "补充登录单元测试"},
 		Model:      "gemini-2.5-flash",
@@ -33,6 +36,8 @@ func sampleModel() Model {
 	m.records["2222222222222222"] = store.Record{
 		CommitHash: "2222222222222222",
 		ShortHash:  "2222222",
+		ChangeType: "fix",
+		RiskLevel:  "medium",
 		Brief:      "修复支付回调超时重试问题",
 		Model:      "gemini-2.5-flash",
 	}
@@ -41,6 +46,12 @@ func sampleModel() Model {
 
 func TestSearchFilter(t *testing.T) {
 	m := sampleModel()
+
+	// Filter by risk level.
+	m.filterQuery = "high"
+	if v := m.visibleCommits(); len(v) != 1 || v[0].ShortHash != "1111111" {
+		t.Fatalf("expected risk filter 'high' to match 1111111, got %+v", v)
+	}
 
 	// Filter by AI summary keyword + author.
 	m.filterQuery = "alice 鉴权"

@@ -174,13 +174,25 @@ func runOneShot(
 	fmt.Printf("GitPulse · %s (%s) — %d commits\n\n", filepath.Base(repoRoot), branch, len(commits))
 	for _, c := range commits {
 		summary := c.Subject
+		tag := "[----]"
 		if rec, ok := records[c.Hash]; ok && rec.Brief != "" {
 			summary = rec.Brief
+			cType := rec.ChangeType
+			if cType == "" {
+				cType = "chore"
+			}
+			tag = fmt.Sprintf("[%-8s]", cType)
+			if rec.RiskLevel == "high" {
+				tag += " ⚠HIGH"
+			} else if rec.RiskLevel == "medium" {
+				tag += " !MED"
+			}
 		}
-		fmt.Printf("%s  %s  %-12s  %s\n",
+		fmt.Printf("%s  %s  %-12s  %-16s  %s\n",
 			c.Date.Format("2006-01-02 15:04"),
 			c.ShortHash,
 			c.Author,
+			tag,
 			summary,
 		)
 	}

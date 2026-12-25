@@ -11,8 +11,11 @@ import (
 )
 
 func TestParseSummary(t *testing.T) {
-	raw := "```json\n{\"brief\":\"新增用户鉴权中间件\",\"details\":[\"校验 JWT\",\"补充单元测试\"]}\n```"
+	raw := "```json\n{\"type\":\"feat\",\"risk\":\"high\",\"risk_reason\":\"修改鉴权逻辑\",\"brief\":\"新增用户鉴权中间件\",\"details\":[\"校验 JWT\",\"补充单元测试\"]}\n```"
 	s := ParseSummary(raw)
+	if s.Type != "feat" || s.Risk != "high" || s.RiskReason != "修改鉴权逻辑" {
+		t.Fatalf("unexpected type/risk: %+v", s)
+	}
 	if s.Brief != "新增用户鉴权中间件" {
 		t.Fatalf("unexpected brief: %q", s.Brief)
 	}
@@ -21,7 +24,7 @@ func TestParseSummary(t *testing.T) {
 	}
 
 	plain := ParseSummary("修复空指针异常\n- 增加判空逻辑")
-	if plain.Brief != "修复空指针异常" || len(plain.Details) != 1 {
+	if plain.Brief != "修复空指针异常" || len(plain.Details) != 1 || plain.Type != "chore" || plain.Risk != "low" {
 		t.Fatalf("unexpected plain fallback: %+v", plain)
 	}
 }
