@@ -162,3 +162,16 @@ func TestFullscreenDetailAndColoredDiff(t *testing.T) {
 		t.Fatal("expected Esc to exit detailMode")
 	}
 }
+
+func TestRegenerateAll(t *testing.T) {
+	m := sampleModel()
+	if len(m.records) != 2 {
+		t.Fatalf("expected 2 cached records initially, got %d", len(m.records))
+	}
+
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("R")})
+	m = updated.(Model)
+	if len(m.records) != 0 {
+		t.Fatalf("expected all cached records cleared on R, got %d", len(m.records))
+	}
+}

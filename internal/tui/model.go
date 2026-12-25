@@ -335,10 +335,20 @@ func (m Model) updateListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.statusMsg = "视图：全部提交"
 		}
 		m.statusErr = false
+	case "u":
+		step := max(1, (m.height-14)/2)
+		m.cursor = max(0, m.cursor-step)
+	case "d":
+		step := max(1, (m.height-14)/2)
+		if len(visible) > 0 {
+			m.cursor = min(len(visible)-1, m.cursor+step)
+		}
 	case "r":
 		if c, ok := m.selectedCommit(); ok {
 			m.regenerateCommit(c)
 		}
+	case "R":
+		m.regenerateAll()
 	case "e":
 		m.manualExport()
 	}
@@ -546,6 +556,31 @@ func (m *Model) regenerateCommit(c git.Commit) {
 		m.statusMsg = fmt.Sprintf("正在重新总结 %s…", c.ShortHash)
 		m.statusErr = false
 	}
+}
+
+func (m *Model) regenerateAll() {
+	targets := m.visibleCommits()
+	if len(targets) == 0 {
+		return
+	}
+	queued := 0
+	for _, c := range targets {
+		delete(m.records, c.Hash)
+		delete(m.errors, c.Hash)
+		if m.opts.Store != nil {
+			_ = m.opts.Store.Delete(m.opts.RepoRoot, c.Hash)
+		}
+		if m.opts.Pool != nil && m.opts.Pool.Submit(c) {
+			m.pending[c.Hash] = true
+			queued++
+		}
+	}
+	if queued > 0 {
+		m.statusMsg = fmt.Sprintf("正在重新总结全部 %d 条 commit…", queued)
+	} else {
+		m.statusMsg = fmt.Sprintf("已清空 %d 条缓存摘要", len(targets))
+	}
+	m.statusErr = false
 }
 
 func (m *Model) autoExportIfConfigured() {

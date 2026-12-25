@@ -72,7 +72,7 @@ func (m Model) View() string {
 	if m.opts.OutputFile != "" {
 		exportHint = fmt.Sprintf("e 同步 %s", filepath.Base(m.opts.OutputFile))
 	}
-	footer := fmt.Sprintf("j/k 移动 • Enter 完整Diff • / 搜索 • y 复制 • s 排序 • r 重总结 • f 主干 • %s • q 退出", exportHint)
+	footer := fmt.Sprintf("j/k u/d 移动翻页 • Enter Diff • / 搜索 • y 复制 • s 排序 • r/R 重总结/全部 • f 主干 • %s • q 退出", exportHint)
 	sections = append(sections, footerStyle.Render(footer))
 
 	return strings.Join(sections, "\n")
