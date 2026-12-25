@@ -426,7 +426,7 @@ func (m Model) updateListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, textinput.Blink
 	case "p":
 		if len(m.repos) <= 1 {
-			m.statusMsg = "当前仅监控 1 个仓库（可在 config.yaml 配置 watch_repos）"
+			m.statusMsg = "当前仅监控 1 个仓库（可在 config.yaml 配置 repos）"
 			m.statusErr = false
 		} else {
 			m.pickerMode = true
@@ -542,7 +542,7 @@ func (m *Model) switchRepo(idx int) {
 
 func (m *Model) jumpToNextUnread() {
 	if len(m.repos) <= 1 {
-		m.statusMsg = "当前仅监控 1 个仓库（可在 config.yaml 配置 watch_repos）"
+		m.statusMsg = "当前仅监控 1 个仓库（可在 config.yaml 配置 repos）"
 		m.statusErr = false
 		return
 	}

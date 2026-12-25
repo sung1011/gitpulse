@@ -56,8 +56,7 @@ type Config struct {
 	DBPath              string       `yaml:"db_path"`
 	Language            string       `yaml:"language"`
 	ExcludePatterns     []string     `yaml:"exclude_patterns"`
-	PrimaryRepo         *RepoConfig  `yaml:"primary_repo"`
-	WatchRepos          []RepoConfig `yaml:"watch_repos"`
+	Repos               []RepoConfig `yaml:"repos"`
 	BackgroundSummarize *bool        `yaml:"background_summarize"`
 }
 
@@ -217,21 +216,16 @@ func Load(configPath string) (Config, error) {
 			if len(fileCfg.ExcludePatterns) > 0 {
 				cfg.ExcludePatterns = fileCfg.ExcludePatterns
 			}
-			if fileCfg.PrimaryRepo != nil && strings.TrimSpace(fileCfg.PrimaryRepo.Path) != "" {
-				pr := *fileCfg.PrimaryRepo
-				pr.Path = ExpandPath(pr.Path)
-				cfg.PrimaryRepo = &pr
-			}
-			if len(fileCfg.WatchRepos) > 0 {
-				expanded := make([]RepoConfig, 0, len(fileCfg.WatchRepos))
-				for _, r := range fileCfg.WatchRepos {
+			if len(fileCfg.Repos) > 0 {
+				expanded := make([]RepoConfig, 0, len(fileCfg.Repos))
+				for _, r := range fileCfg.Repos {
 					if strings.TrimSpace(r.Path) == "" {
 						continue
 					}
 					r.Path = ExpandPath(r.Path)
 					expanded = append(expanded, r)
 				}
-				cfg.WatchRepos = expanded
+				cfg.Repos = expanded
 			}
 			if fileCfg.BackgroundSummarize != nil {
 				cfg.BackgroundSummarize = fileCfg.BackgroundSummarize

@@ -58,9 +58,13 @@ func main() {
 
 	primaryPath := *repoFlag
 	primaryName := ""
-	if !repoFlagExplicit && cfg.PrimaryRepo != nil && cfg.PrimaryRepo.Path != "" {
-		primaryPath = cfg.PrimaryRepo.Path
-		primaryName = cfg.PrimaryRepo.Name
+	var secondaryRepos []config.RepoConfig
+	if !repoFlagExplicit && len(cfg.Repos) > 0 {
+		primaryPath = cfg.Repos[0].Path
+		primaryName = cfg.Repos[0].Name
+		secondaryRepos = cfg.Repos[1:]
+	} else if len(cfg.Repos) > 0 {
+		secondaryRepos = cfg.Repos
 	}
 
 	absPrimary, err := filepath.Abs(config.ExpandPath(primaryPath))
@@ -110,7 +114,7 @@ func main() {
 		return
 	}
 
-	// Build monitored repo targets (primary first, followed by valid watch_repos).
+	// Build monitored repo targets (first repo is primary, remaining are secondary).
 	seenRoots := map[string]bool{primaryRoot: true}
 	var watchers []*git.Watcher
 	defer func() {
@@ -140,15 +144,15 @@ func main() {
 		},
 	}
 
-	for _, wr := range cfg.WatchRepos {
+	for _, wr := range secondaryRepos {
 		absPath, err := filepath.Abs(config.ExpandPath(wr.Path))
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "gitpulse: warning: skip watch_repo %q: %v\n", wr.Path, err)
+			fmt.Fprintf(os.Stderr, "gitpulse: warning: skip repo %q: %v\n", wr.Path, err)
 			continue
 		}
 		root, err := git.ResolveRepoRoot(absPath)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "gitpulse: warning: skip watch_repo %q: %v\n", wr.Path, err)
+			fmt.Fprintf(os.Stderr, "gitpulse: warning: skip repo %q: %v\n", wr.Path, err)
 			continue
 		}
 		if seenRoots[root] {
@@ -158,7 +162,7 @@ func main() {
 
 		gitDir, err := git.ResolveGitDir(root)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "gitpulse: warning: skip watch_repo %q: %v\n", wr.Path, err)
+			fmt.Fprintf(os.Stderr, "gitpulse: warning: skip repo %q: %v\n", wr.Path, err)
 			continue
 		}
 		w, err := git.NewWatcher(gitDir, 300*time.Millisecond)

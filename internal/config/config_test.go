@@ -60,8 +60,8 @@ api_key: sk-from-yaml
 model: gemini-2.5-flash
 limit: 15
 background_summarize: false
-primary_repo: ~/workspace/server
-watch_repos:
+repos:
+  - ~/workspace/server
   - ~/workspace/client
   - path: /tmp/proto
   - path: /tmp/admin
@@ -80,13 +80,10 @@ watch_repos:
 	if cfg2.ShouldBackgroundSummarize() {
 		t.Fatalf("expected ShouldBackgroundSummarize=false")
 	}
-	if cfg2.PrimaryRepo == nil || cfg2.PrimaryRepo.Name != "" || !strings.HasSuffix(cfg2.PrimaryRepo.Path, "/workspace/server") {
-		t.Fatalf("unexpected primary_repo: %+v", cfg2.PrimaryRepo)
-	}
-	if len(cfg2.WatchRepos) != 3 ||
-		cfg2.WatchRepos[0].Name != "" ||
-		cfg2.WatchRepos[1].Path != "/tmp/proto" || cfg2.WatchRepos[1].Name != "" ||
-		cfg2.WatchRepos[2].Name != "admin-panel" {
-		t.Fatalf("unexpected watch_repos: %+v", cfg2.WatchRepos)
+	if len(cfg2.Repos) != 4 ||
+		!strings.HasSuffix(cfg2.Repos[0].Path, "/workspace/server") || cfg2.Repos[0].Name != "" ||
+		cfg2.Repos[2].Path != "/tmp/proto" || cfg2.Repos[2].Name != "" ||
+		cfg2.Repos[3].Name != "admin-panel" {
+		t.Fatalf("unexpected repos config: %+v", cfg2.Repos)
 	}
 }
