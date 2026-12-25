@@ -1,0 +1,80 @@
+package tui
+
+import (
+	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
+)
+
+var (
+	headerStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#F8FAFC")).
+			Background(lipgloss.Color("#1E293B")).
+			Padding(0, 1)
+
+	badgeLiveStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#10B981"))
+
+	badgeDimStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#94A3B8"))
+
+	selectedRowStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(lipgloss.Color("#F8FAFC")).
+				Background(lipgloss.Color("#2563EB"))
+
+	normalRowStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#E2E8F0"))
+
+	hashStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#38BDF8"))
+
+	timeStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#94A3B8"))
+
+	authorStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#A78BFA"))
+
+	okIconStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#10B981"))
+
+	errIconStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#EF4444"))
+
+	pendingIconStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#F59E0B"))
+
+	detailBoxStyle = lipgloss.NewStyle().
+			Border(lipgloss.RoundedBorder()).
+			BorderForeground(lipgloss.Color("#334155")).
+			Padding(0, 1)
+
+	sectionTitleStyle = lipgloss.NewStyle().
+				Bold(true).
+				Foreground(lipgloss.Color("#38BDF8"))
+
+	footerStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#94A3B8")).
+			Padding(0, 1)
+
+	statusSuccessStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#10B981"))
+
+	statusErrorStyle = lipgloss.NewStyle().
+				Foreground(lipgloss.Color("#F87171"))
+)
+
+func padOrTruncate(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	w := runewidth.StringWidth(s)
+	if w > width {
+		if width <= 1 {
+			return runewidth.Truncate(s, width, "")
+		}
+		return runewidth.Truncate(s, width, "…")
+	}
+	return runewidth.FillRight(s, width)
+}

@@ -1,0 +1,156 @@
+package store
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/sung1011/gitpulse/internal/git"
+)
+
+// ExportEntry represents a single commit in JSON exports.
+type ExportEntry struct {
+	Hash        string   `json:"hash"`
+	ShortHash   string   `json:"short_hash"`
+	Author      string   `json:"author"`
+	CommittedAt string   `json:"committed_at"`
+	RawMessage  string   `json:"raw_message"`
+	Brief       string   `json:"brief"`
+	Details     []string `json:"details,omitempty"`
+	FilesStat   string   `json:"files_stat,omitempty"`
+	Model       string   `json:"model,omitempty"`
+}
+
+// ExportPayload is the top-level JSON export structure.
+type ExportPayload struct {
+	Repository string        `json:"repository"`
+	Branch     string        `json:"branch"`
+	ExportedAt string        `json:"exported_at"`
+	Count      int           `json:"count"`
+	Commits    []ExportEntry `json:"commits"`
+}
+
+// ExportCommits persists commits and their AI summaries atomically to a local Markdown or JSON file.
+func ExportCommits(outPath, repoPath, branch string, commits []git.Commit, records map[string]Record) error {
+	if strings.TrimSpace(outPath) == "" {
+		return fmt.Errorf("output path is empty")
+	}
+
+	var data []byte
+	var err error
+	if strings.EqualFold(filepath.Ext(outPath), ".json") {
+		data, err = renderJSON(repoPath, branch, commits, records)
+	} else {
+		data = []byte(renderMarkdown(repoPath, branch, commits, records))
+	}
+	if err != nil {
+		return err
+	}
+
+	dir := filepath.Dir(outPath)
+	if dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("create output dir: %w", err)
+		}
+	}
+
+	tmp, err := os.CreateTemp(dir, ".gitpulse-export-*")
+	if err != nil {
+		return fmt.Errorf("create temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, outPath); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+func renderJSON(repoPath, branch string, commits []git.Commit, records map[string]Record) ([]byte, error) {
+	entries := make([]ExportEntry, 0, len(commits))
+	for _, c := range commits {
+		entry := ExportEntry{
+			Hash:        c.Hash,
+			ShortHash:   c.ShortHash,
+			Author:      c.Author,
+			CommittedAt: c.Date.Format(time.RFC3339),
+			RawMessage:  c.RawMessage(),
+		}
+		if rec, ok := records[c.Hash]; ok {
+			entry.Brief = rec.Brief
+			entry.Details = rec.Details
+			entry.FilesStat = rec.FilesStat
+			entry.Model = rec.Model
+		}
+		entries = append(entries, entry)
+	}
+	payload := ExportPayload{
+		Repository: repoPath,
+		Branch:     branch,
+		ExportedAt: time.Now().Format(time.RFC3339),
+		Count:      len(entries),
+		Commits:    entries,
+	}
+	return json.MarshalIndent(payload, "", "  ")
+}
+
+func renderMarkdown(repoPath, branch string, commits []git.Commit, records map[string]Record) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# GitPulse Summary — %s (%s)\n\n", filepath.Base(repoPath), branch)
+	fmt.Fprintf(&b, "- **Repository**: `%s`\n", repoPath)
+	fmt.Fprintf(&b, "- **Updated**: %s\n", time.Now().Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, "- **Commits**: %d\n\n", len(commits))
+
+	b.WriteString("| Time | Hash | Author | AI Summary |\n")
+	b.WriteString("| :--- | :--- | :--- | :--- |\n")
+	for _, c := range commits {
+		brief := "_(pending)_"
+		if rec, ok := records[c.Hash]; ok && rec.Brief != "" {
+			brief = escapeMarkdownCell(rec.Brief)
+		}
+		fmt.Fprintf(&b, "| %s | `%s` | %s | %s |\n",
+			c.Date.Format("2006-01-02 15:04"),
+			c.ShortHash,
+			escapeMarkdownCell(c.Author),
+			brief,
+		)
+	}
+
+	b.WriteString("\n---\n\n## Details\n\n")
+	for _, c := range commits {
+		fmt.Fprintf(&b, "### `%s` %s\n\n", c.ShortHash, c.Subject)
+		fmt.Fprintf(&b, "- **Author**: %s · **Date**: %s\n", c.Author, c.Date.Format("2006-01-02 15:04:05"))
+		if rec, ok := records[c.Hash]; ok {
+			if rec.Brief != "" {
+				fmt.Fprintf(&b, "- **AI Brief** (`%s`): %s\n", rec.Model, rec.Brief)
+			}
+			for _, d := range rec.Details {
+				fmt.Fprintf(&b, "  - %s\n", d)
+			}
+			if rec.FilesStat != "" {
+				fmt.Fprintf(&b, "\n```text\n%s\n```\n", rec.FilesStat)
+			}
+		}
+		b.WriteString("\n")
+	}
+
+	return b.String()
+}
+
+func escapeMarkdownCell(s string) string {
+	s = strings.ReplaceAll(s, "|", "\\|")
+	s = strings.ReplaceAll(s, "\n", " ")
+	return s
+}
