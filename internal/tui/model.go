@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
+	"github.com/charmbracelet/bubbles/textinput"
+	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
@@ -29,6 +32,11 @@ type Options struct {
 
 type gitChangedMsg struct{}
 type workerResultMsg worker.Result
+type fullDiffLoadedMsg struct {
+	hash string
+	diff git.CommitDiff
+	err  error
+}
 
 // Model is the Bubble Tea state machine for gitpulse.
 type Model struct {
@@ -42,6 +50,19 @@ type Model struct {
 	cursor        int
 	chronological bool // false = newest first (default), true = oldest first
 	firstParent   bool
+
+	// Search / filter state.
+	searching   bool
+	searchInput textinput.Model
+	filterQuery string
+
+	// Fullscreen detail & colored diff viewport state.
+	detailMode     bool
+	detailCommit   git.Commit
+	detailLoading  bool
+	detailDiff     git.CommitDiff
+	detailErr      string
+	detailViewport viewport.Model
 
 	width     int
 	height    int
@@ -57,16 +78,25 @@ func NewModel(opts Options) Model {
 	sp.Spinner = spinner.Dot
 	sp.Style = pendingIconStyle
 
+	ti := textinput.New()
+	ti.Placeholder = "输入关键词或作者名（支持空格多条件，Enter 确认，Esc 清除）"
+	ti.Prompt = "/ "
+	ti.CharLimit = 128
+
+	vp := viewport.New(96, 24)
+
 	return Model{
-		opts:        opts,
-		branch:      git.CurrentBranch(opts.RepoRoot),
-		records:     make(map[string]store.Record),
-		pending:     make(map[string]bool),
-		errors:      make(map[string]string),
-		firstParent: opts.FirstParent,
-		spinner:     sp,
-		width:       100,
-		height:      30,
+		opts:           opts,
+		branch:         git.CurrentBranch(opts.RepoRoot),
+		records:        make(map[string]store.Record),
+		pending:        make(map[string]bool),
+		errors:         make(map[string]string),
+		firstParent:    opts.FirstParent,
+		searchInput:    ti,
+		detailViewport: vp,
+		spinner:        sp,
+		width:          100,
+		height:         30,
 	}
 }
 
@@ -108,11 +138,19 @@ func waitForWorker(p *worker.Pool) tea.Cmd {
 	}
 }
 
+func loadFullDiffCmd(repoRoot, hash string) tea.Cmd {
+	return func() tea.Msg {
+		diff, err := git.GetFullCommitDiff(repoRoot, hash, 200000)
+		return fullDiffLoadedMsg{hash: hash, diff: diff, err: err}
+	}
+}
+
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
+		m.resizeDetailViewport()
 		return m, nil
 
 	case spinner.TickMsg:
@@ -140,53 +178,281 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.statusErr = false
 			m.autoExportIfConfigured()
 		}
+		if m.detailMode && m.detailCommit.Hash == msg.CommitHash {
+			m.refreshDetailViewportContent()
+		}
 		return m, waitForWorker(m.opts.Pool)
 
-	case tea.KeyMsg:
-		switch msg.String() {
-		case "q", "ctrl+c":
-			return m, tea.Quit
-		case "up", "k":
-			if m.cursor > 0 {
-				m.cursor--
-			}
-		case "down", "j":
-			if m.cursor < len(m.commits)-1 {
-				m.cursor++
-			}
-		case "g":
-			m.cursor = 0
-		case "G":
-			if len(m.commits) > 0 {
-				m.cursor = len(m.commits) - 1
-			}
-		case "s":
-			m.chronological = !m.chronological
-			m.applySort()
-			if m.chronological {
-				m.statusMsg = "排序：时间正序（最早在前）"
+	case fullDiffLoadedMsg:
+		if m.detailMode && m.detailCommit.Hash == msg.hash {
+			m.detailLoading = false
+			if msg.err != nil {
+				m.detailErr = msg.err.Error()
 			} else {
-				m.statusMsg = "排序：时间倒序（最新在前）"
+				m.detailDiff = msg.diff
+				m.detailErr = ""
 			}
-			m.statusErr = false
-			m.autoExportIfConfigured()
-		case "f":
-			m.firstParent = !m.firstParent
-			m.reloadCommits()
-			if m.firstParent {
-				m.statusMsg = "视图：仅主干 (--first-parent)"
-			} else {
-				m.statusMsg = "视图：全部提交"
-			}
-			m.statusErr = false
-		case "r":
-			m.regenerateSelected()
-		case "e":
-			m.manualExport()
+			m.refreshDetailViewportContent()
+			m.detailViewport.GotoTop()
 		}
+		return m, nil
+
+	case tea.KeyMsg:
+		if msg.String() == "ctrl+c" {
+			return m, tea.Quit
+		}
+		if m.detailMode {
+			return m.updateDetailKey(msg)
+		}
+		if m.searching {
+			return m.updateSearchKey(msg)
+		}
+		return m.updateListKey(msg)
+	}
+
+	if m.detailMode {
+		var cmd tea.Cmd
+		m.detailViewport, cmd = m.detailViewport.Update(msg)
+		return m, cmd
+	}
+	return m, nil
+}
+
+func (m Model) updateSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.searching = false
+		m.filterQuery = ""
+		m.searchInput.SetValue("")
+		m.searchInput.Blur()
+		m.clampCursor()
+		m.statusMsg = "已清除过滤条件"
+		m.statusErr = false
+		return m, nil
+	case "enter":
+		m.searching = false
+		m.searchInput.Blur()
+		m.clampCursor()
+		return m, nil
+	}
+
+	var cmd tea.Cmd
+	m.searchInput, cmd = m.searchInput.Update(msg)
+	m.filterQuery = strings.TrimSpace(m.searchInput.Value())
+	m.clampCursor()
+	return m, cmd
+}
+
+func (m Model) updateDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc", "q", "enter", "backspace":
+		m.detailMode = false
+		return m, nil
+	case "y":
+		m.copyCommit(m.detailCommit)
+		return m, nil
+	case "r":
+		m.regenerateCommit(m.detailCommit)
+		m.refreshDetailViewportContent()
+		return m, nil
+	case "g":
+		m.detailViewport.GotoTop()
+		return m, nil
+	case "G":
+		m.detailViewport.GotoBottom()
+		return m, nil
+	}
+
+	var cmd tea.Cmd
+	m.detailViewport, cmd = m.detailViewport.Update(msg)
+	return m, cmd
+}
+
+func (m Model) updateListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	visible := m.visibleCommits()
+
+	switch msg.String() {
+	case "q":
+		return m, tea.Quit
+	case "esc":
+		if m.filterQuery != "" {
+			m.filterQuery = ""
+			m.searchInput.SetValue("")
+			m.clampCursor()
+			m.statusMsg = "已清除过滤条件"
+			m.statusErr = false
+		}
+	case "/":
+		m.searching = true
+		m.searchInput.Focus()
+		return m, textinput.Blink
+	case "up", "k":
+		if m.cursor > 0 {
+			m.cursor--
+		}
+	case "down", "j":
+		if m.cursor < len(visible)-1 {
+			m.cursor++
+		}
+	case "g":
+		m.cursor = 0
+	case "G":
+		if len(visible) > 0 {
+			m.cursor = len(visible) - 1
+		}
+	case "enter":
+		if c, ok := m.selectedCommit(); ok {
+			m.detailMode = true
+			m.detailCommit = c
+			m.detailLoading = true
+			m.detailDiff = git.CommitDiff{}
+			m.detailErr = ""
+			m.resizeDetailViewport()
+			m.refreshDetailViewportContent()
+			m.detailViewport.GotoTop()
+			return m, loadFullDiffCmd(m.opts.RepoRoot, c.Hash)
+		}
+	case "y":
+		if c, ok := m.selectedCommit(); ok {
+			m.copyCommit(c)
+		}
+	case "s":
+		m.chronological = !m.chronological
+		m.applySort()
+		if m.chronological {
+			m.statusMsg = "排序：时间正序（最早在前）"
+		} else {
+			m.statusMsg = "排序：时间倒序（最新在前）"
+		}
+		m.statusErr = false
+		m.autoExportIfConfigured()
+	case "f":
+		m.firstParent = !m.firstParent
+		m.reloadCommits()
+		if m.firstParent {
+			m.statusMsg = "视图：仅主干 (--first-parent)"
+		} else {
+			m.statusMsg = "视图：全部提交"
+		}
+		m.statusErr = false
+	case "r":
+		if c, ok := m.selectedCommit(); ok {
+			m.regenerateCommit(c)
+		}
+	case "e":
+		m.manualExport()
 	}
 
 	return m, nil
+}
+
+func (m Model) visibleCommits() []git.Commit {
+	query := strings.TrimSpace(m.filterQuery)
+	if query == "" {
+		return m.commits
+	}
+	tokens := strings.Fields(strings.ToLower(query))
+	if len(tokens) == 0 {
+		return m.commits
+	}
+
+	out := make([]git.Commit, 0, len(m.commits))
+	for _, c := range m.commits {
+		if m.matchesFilter(c, tokens) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (m Model) matchesFilter(c git.Commit, tokens []string) bool {
+	var b strings.Builder
+	b.WriteString(c.ShortHash)
+	b.WriteByte(' ')
+	b.WriteString(c.Author)
+	b.WriteByte(' ')
+	b.WriteString(c.RawMessage())
+	if rec, ok := m.records[c.Hash]; ok {
+		b.WriteByte(' ')
+		b.WriteString(rec.Brief)
+		for _, d := range rec.Details {
+			b.WriteByte(' ')
+			b.WriteString(d)
+		}
+	}
+	haystack := strings.ToLower(b.String())
+	for _, tok := range tokens {
+		if !strings.Contains(haystack, tok) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m Model) selectedCommit() (git.Commit, bool) {
+	visible := m.visibleCommits()
+	if len(visible) == 0 || m.cursor < 0 || m.cursor >= len(visible) {
+		return git.Commit{}, false
+	}
+	return visible[m.cursor], true
+}
+
+func (m *Model) clampCursor() {
+	visible := m.visibleCommits()
+	if len(visible) == 0 {
+		m.cursor = 0
+		return
+	}
+	if m.cursor >= len(visible) {
+		m.cursor = len(visible) - 1
+	}
+	if m.cursor < 0 {
+		m.cursor = 0
+	}
+}
+
+func (m *Model) resizeDetailViewport() {
+	vpW := m.width
+	if vpW < 60 {
+		vpW = 60
+	}
+	vpH := m.height - 4
+	if vpH < 10 {
+		vpH = 10
+	}
+	m.detailViewport.Width = vpW
+	m.detailViewport.Height = vpH
+	if m.detailMode {
+		m.refreshDetailViewportContent()
+	}
+}
+
+func (m *Model) refreshDetailViewportContent() {
+	m.detailViewport.SetContent(m.buildFullDetailContent())
+}
+
+func (m *Model) copyCommit(c git.Commit) {
+	rec, hasRec := m.records[c.Hash]
+	text := formatCopyText(c, rec, hasRec)
+	if err := copyToClipboard(text); err != nil {
+		m.statusMsg = fmt.Sprintf("复制失败: %v", err)
+		m.statusErr = true
+		return
+	}
+	m.statusMsg = fmt.Sprintf("已复制 %s 摘要到剪贴板", c.ShortHash)
+	m.statusErr = false
+}
+
+func formatCopyText(c git.Commit, rec store.Record, hasRec bool) string {
+	if !hasRec || strings.TrimSpace(rec.Brief) == "" {
+		return fmt.Sprintf("%s %s", c.ShortHash, c.Subject)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s %s", c.ShortHash, rec.Brief)
+	for _, d := range rec.Details {
+		fmt.Fprintf(&b, "\n- %s", d)
+	}
+	return b.String()
 }
 
 func (m *Model) reloadCommits() {
@@ -200,9 +466,7 @@ func (m *Model) reloadCommits() {
 
 	m.commits = commits
 	m.applySort()
-	if m.cursor >= len(m.commits) {
-		m.cursor = max(0, len(m.commits)-1)
-	}
+	m.clampCursor()
 
 	hashes := make([]string, len(m.commits))
 	for i, c := range m.commits {
@@ -265,11 +529,7 @@ func (m *Model) applySort() {
 	})
 }
 
-func (m *Model) regenerateSelected() {
-	if len(m.commits) == 0 || m.cursor < 0 || m.cursor >= len(m.commits) {
-		return
-	}
-	c := m.commits[m.cursor]
+func (m *Model) regenerateCommit(c git.Commit) {
 	delete(m.records, c.Hash)
 	delete(m.errors, c.Hash)
 	if m.opts.Store != nil {

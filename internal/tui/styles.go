@@ -63,6 +63,24 @@ var (
 
 	statusErrorStyle = lipgloss.NewStyle().
 				Foreground(lipgloss.Color("#F87171"))
+
+	searchBarStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#F8FAFC")).
+			Background(lipgloss.Color("#0F172A")).
+			Padding(0, 1)
+
+	diffAddStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#22C55E"))
+
+	diffDelStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#F87171"))
+
+	diffHunkStyle = lipgloss.NewStyle().
+			Foreground(lipgloss.Color("#38BDF8"))
+
+	diffHeaderStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(lipgloss.Color("#FBBF24"))
 )
 
 func padOrTruncate(s string, width int) string {

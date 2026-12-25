@@ -67,6 +67,28 @@ func GetCommitDiff(repoRoot, hash string, maxDiffChars int, extraExcludes []stri
 	}, nil
 }
 
+// GetFullCommitDiff returns the full file change stat and patch (capped at maxChars for TUI safety).
+func GetFullCommitDiff(repoRoot, hash string, maxChars int) (CommitDiff, error) {
+	if maxChars <= 0 {
+		maxChars = 200000
+	}
+	statOut, err := runGit(repoRoot, "show", "--stat", "--format=", hash)
+	if err != nil {
+		return CommitDiff{}, fmt.Errorf("git show --stat %s: %w", hash, err)
+	}
+	diffOut, err := runGit(repoRoot, "show", "--format=", "--patch", "--no-color", hash)
+	if err != nil {
+		return CommitDiff{}, fmt.Errorf("git show --patch %s: %w", hash, err)
+	}
+	truncated, didTruncate, origLen := TruncateUTF8(strings.TrimSpace(diffOut), maxChars)
+	return CommitDiff{
+		Stat:        strings.TrimSpace(statOut),
+		Diff:        truncated,
+		Truncated:   didTruncate,
+		OriginalLen: origLen,
+	}, nil
+}
+
 // TruncateUTF8 trims s to at most maxRunes runes on valid UTF-8 boundaries.
 func TruncateUTF8(s string, maxRunes int) (result string, truncated bool, origRunes int) {
 	origRunes = utf8.RuneCountInString(s)
