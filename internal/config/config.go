@@ -18,9 +18,30 @@ const (
 )
 
 // RepoConfig defines a monitored Git repository entry in config.yaml.
+// It supports both a plain path string ("~/workspace/client") and a mapping with optional name.
 type RepoConfig struct {
 	Name string `yaml:"name"`
 	Path string `yaml:"path"`
+}
+
+// UnmarshalYAML allows RepoConfig to be written either as a path string or as {path, name}.
+func (r *RepoConfig) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind == yaml.ScalarNode {
+		var p string
+		if err := value.Decode(&p); err != nil {
+			return err
+		}
+		r.Path = p
+		r.Name = ""
+		return nil
+	}
+	type rawRepoConfig RepoConfig
+	var raw rawRepoConfig
+	if err := value.Decode(&raw); err != nil {
+		return err
+	}
+	*r = RepoConfig(raw)
+	return nil
 }
 
 // Config holds runtime settings for gitpulse.

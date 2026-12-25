@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -59,14 +60,12 @@ api_key: sk-from-yaml
 model: gemini-2.5-flash
 limit: 15
 background_summarize: false
-primary_repo:
-  name: server
-  path: ~/workspace/server
+primary_repo: ~/workspace/server
 watch_repos:
-  - name: client
-    path: ~/workspace/client
-  - name: proto
-    path: /tmp/proto
+  - ~/workspace/client
+  - path: /tmp/proto
+  - path: /tmp/admin
+    name: admin-panel
 `
 	if err := os.WriteFile(yamlPath, []byte(yamlContent), 0o644); err != nil {
 		t.Fatal(err)
@@ -81,7 +80,13 @@ watch_repos:
 	if cfg2.ShouldBackgroundSummarize() {
 		t.Fatalf("expected ShouldBackgroundSummarize=false")
 	}
-	if cfg2.PrimaryRepo == nil || cfg2.PrimaryRepo.Name != "server" || len(cfg2.WatchRepos) != 2 || cfg2.WatchRepos[1].Path != "/tmp/proto" {
-		t.Fatalf("unexpected multi-repo config: primary=%+v watch=%+v", cfg2.PrimaryRepo, cfg2.WatchRepos)
+	if cfg2.PrimaryRepo == nil || cfg2.PrimaryRepo.Name != "" || !strings.HasSuffix(cfg2.PrimaryRepo.Path, "/workspace/server") {
+		t.Fatalf("unexpected primary_repo: %+v", cfg2.PrimaryRepo)
+	}
+	if len(cfg2.WatchRepos) != 3 ||
+		cfg2.WatchRepos[0].Name != "" ||
+		cfg2.WatchRepos[1].Path != "/tmp/proto" || cfg2.WatchRepos[1].Name != "" ||
+		cfg2.WatchRepos[2].Name != "admin-panel" {
+		t.Fatalf("unexpected watch_repos: %+v", cfg2.WatchRepos)
 	}
 }
