@@ -240,3 +240,34 @@ func TestMultiRepoUnreadPulseAndPicker(t *testing.T) {
 			m.pickerMode, m.activeRepo().Name, m.repos[1].UnreadCount)
 	}
 }
+
+func TestContextualHelpModal(t *testing.T) {
+	m := sampleModel()
+
+	// 1. Help in main list view.
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	m = updated.(Model)
+	if !m.helpMode || !strings.Contains(m.View(), "快捷键帮助 · 主列表视图") {
+		t.Fatalf("expected list help modal, helpMode=%v", m.helpMode)
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+	if m.helpMode {
+		t.Fatal("expected Esc to close help modal")
+	}
+
+	// 2. Help in fullscreen detail view.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	m = updated.(Model)
+	if !m.helpMode || !strings.Contains(m.View(), "快捷键帮助 · 全屏 Commit 详情与彩色 Diff") {
+		t.Fatalf("expected detail help modal, helpMode=%v", m.helpMode)
+	}
+	// Closing help returns to detailMode, not list view.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("?")})
+	m = updated.(Model)
+	if m.helpMode || !m.detailMode {
+		t.Fatalf("expected closing help to stay in detailMode, help=%v detail=%v", m.helpMode, m.detailMode)
+	}
+}

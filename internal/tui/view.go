@@ -22,6 +22,9 @@ func (m Model) View() string {
 		h = 18
 	}
 
+	if m.helpMode {
+		return m.renderHelpModal(w, h)
+	}
 	if m.pickerMode {
 		return m.renderRepoPicker(w, h)
 	}
@@ -75,7 +78,7 @@ func (m Model) View() string {
 	if len(m.repos) > 1 {
 		multiHint = " • n 未读 • 1 主仓 • p 选仓"
 	}
-	footer := fmt.Sprintf("j/k u/d 翻页 • Enter Diff • / 搜索 • y 复制 • r/R 重总结%s • %s • q 退出", multiHint, exportHint)
+	footer := fmt.Sprintf("j/k u/d 翻页 • Enter Diff • / 搜索 • y 复制 • r/R 重总结%s • %s • ? 帮助 • q 退出", multiHint, exportHint)
 	sections = append(sections, footerStyle.Render(footer))
 
 	return strings.Join(sections, "\n")
@@ -238,7 +241,93 @@ func (m Model) renderRepoPicker(width, height int) string {
 
 	lines = append(lines, "")
 	primaryName := m.repos[0].Name
-	lines = append(lines, footerStyle.Render(fmt.Sprintf("↑/↓ j/k 选择  •  Enter 切换  •  1 秒回 %s  •  Esc/p 关闭", primaryName)))
+	lines = append(lines, footerStyle.Render(fmt.Sprintf("↑/↓ j/k 选择  •  Enter 切换  •  1 秒回 %s  •  ? 帮助  •  Esc/p 关闭", primaryName)))
+
+	box := pickerBoxStyle.Width(boxW).Render(strings.Join(lines, "\n"))
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
+}
+
+type helpItem struct {
+	key  string
+	desc string
+}
+
+func (m Model) renderHelpModal(width, height int) string {
+	var title string
+	var items []helpItem
+
+	switch {
+	case m.pickerMode:
+		title = "快捷键帮助 · 仓库切换浮层"
+		items = []helpItem{
+			{"↑ / ↓  或  j / k", "上下选择监控仓库"},
+			{"Enter", "切换到当前选中的仓库并清零未读"},
+			{"1", "一键秒回主仓"},
+			{"Esc / p / q", "关闭选仓浮层，返回当前仓库"},
+			{"?", "打开 / 关闭本帮助窗口"},
+		}
+	case m.detailMode:
+		title = "快捷键帮助 · 全屏 Commit 详情与彩色 Diff"
+		items = []helpItem{
+			{"↑ / ↓  或  j / k", "逐行上下滚动 Diff"},
+			{"u / d  或  PgUp / PgDn", "上下翻页"},
+			{"g / G", "跳到顶部 / 底部"},
+			{"y", "复制当前 commit 的 AI 摘要到剪贴板"},
+			{"r", "重新生成当前 commit 的 AI 总结"},
+			{"Esc / Enter / q", "关闭详情页，返回主列表"},
+			{"?", "打开 / 关闭本帮助窗口"},
+		}
+	default:
+		title = "快捷键帮助 · 主列表视图"
+		items = []helpItem{
+			{"↑ / ↓  或  j / k", "上下选择 commit"},
+			{"u / d", "上下半页翻页"},
+			{"g / G", "跳到列表顶部 / 底部"},
+			{"Enter", "展开全屏详情页（完整文件清单 + 彩色 Diff）"},
+			{"/", "实时模糊搜索（摘要 / 原始消息 / 作者 / 类型 / 风险）"},
+			{"Esc", "清除当前搜索过滤条件"},
+			{"y", "一键复制当前 commit 的 AI 摘要到剪贴板"},
+			{"s", "切换时间顺序（最新在前 ↔ 最早在前）"},
+			{"f", "切换是否仅看主干（--first-parent）"},
+			{"r / R", "重新总结当前 commit / 重新总结列表全部 commit"},
+			{"e", "导出持久化当前列表到本地 Markdown / JSON 文件"},
+		}
+		if len(m.repos) > 1 {
+			items = append(items,
+				helpItem{"n", "一键直达下一个有未读更新的副仓（高风险优先）"},
+				helpItem{"1", "一键秒回主仓"},
+				helpItem{"p", "弹出仓库切换浮层（Repo Picker）"},
+			)
+		}
+		items = append(items,
+			helpItem{"?", "打开 / 关闭本帮助窗口"},
+			helpItem{"q / Ctrl+C", "退出 GitPulse"},
+		)
+	}
+
+	boxW := min(width-6, 76)
+	if boxW < 52 {
+		boxW = 52
+	}
+	innerW := boxW - 6
+
+	var lines []string
+	lines = append(lines, pickerTitleStyle.Render(title))
+	lines = append(lines, badgeDimStyle.Render(strings.Repeat("─", innerW)))
+
+	keyW := 22
+	descW := innerW - keyW - 2
+	if descW < 16 {
+		descW = 16
+	}
+	for _, it := range items {
+		k := hashStyle.Render(padOrTruncate(it.key, keyW))
+		d := normalRowStyle.Render(padOrTruncate(it.desc, descW))
+		lines = append(lines, fmt.Sprintf(" %s  %s", k, d))
+	}
+
+	lines = append(lines, "")
+	lines = append(lines, footerStyle.Render("按 ? / Esc / Enter / q 关闭帮助"))
 
 	box := pickerBoxStyle.Width(boxW).Render(strings.Join(lines, "\n"))
 	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box)
@@ -444,7 +533,7 @@ func (m Model) renderFullscreenDetail(width int) string {
 		scrollPct,
 	)
 
-	footer := "↑/↓ j/k 滚动  •  PgUp/PgDn u/d 翻页  •  g/G 顶/底  •  y 复制摘要  •  r 重总结  •  Esc/Enter 返回列表"
+	footer := "↑/↓ j/k 滚动 • u/d 翻页 • g/G 顶/底 • y 复制 • r 重总结 • ? 帮助 • Esc/Enter 返回"
 	return strings.Join([]string{
 		headerStyle.Width(width).Render(headerText),
 		m.detailViewport.View(),

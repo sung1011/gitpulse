@@ -83,9 +83,10 @@ type Model struct {
 	searchInput textinput.Model
 	filterQuery string
 
-	// Repo picker modal state.
+	// Repo picker & contextual help modal state.
 	pickerMode   bool
 	pickerCursor int
+	helpMode     bool
 
 	// Fullscreen detail & colored diff viewport state.
 	detailMode     bool
@@ -309,6 +310,17 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" {
 			return m, tea.Quit
+		}
+		if m.helpMode {
+			switch msg.String() {
+			case "?", "esc", "q", "enter", " ":
+				m.helpMode = false
+			}
+			return m, nil
+		}
+		if !m.searching && msg.String() == "?" {
+			m.helpMode = true
+			return m, nil
 		}
 		if m.pickerMode {
 			return m.updatePickerKey(msg)
