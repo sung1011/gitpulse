@@ -53,12 +53,12 @@ func (r *RepoConfig) UnmarshalYAML(value *yaml.Node) error {
 
 // Config holds runtime settings for gitpulse.
 type Config struct {
-	APIKey              string       `yaml:"api_key"`
-	BaseURL             string       `yaml:"base_url"`
-	Model               string       `yaml:"model"`
-	Limit               int          `yaml:"limit"`
-	MaxDiffChars        int          `yaml:"max_diff_chars"`
-	Concurrency         int          `yaml:"concurrency"`
+	APIKey               string       `yaml:"api_key"`
+	BaseURL              string       `yaml:"base_url"`
+	Model                string       `yaml:"model"`
+	Limit                int          `yaml:"limit"`
+	MaxDiffChars         int          `yaml:"max_diff_chars"`
+	Concurrency          int          `yaml:"concurrency"`
 	OutputFile           string       `yaml:"output_file"`
 	StorePath            string       `yaml:"store_path"`
 	Language             string       `yaml:"language"`

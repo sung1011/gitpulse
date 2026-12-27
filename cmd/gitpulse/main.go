@@ -22,6 +22,8 @@ import (
 	"github.com/sung1011/gitpulse/internal/worker"
 )
 
+var version = "dev"
+
 func main() {
 	var (
 		repoFlag        = flag.String("repo", ".", "Path to primary Git repository")
@@ -34,9 +36,15 @@ func main() {
 		noTUI           = flag.Bool("no-tui", false, "Run once, print summaries to stdout, and exit")
 		catchUpFlag     = flag.Bool("catchup", false, "Generate a cross-repo Catch-Up briefing since last view (or last 24h) and exit")
 		mockAI          = flag.Bool("mock-ai", false, "Use offline mock AI summarizer (for testing/demo)")
+		versionFlag     = flag.Bool("version", false, "Print version and exit")
 	)
 	flag.StringVar(outputFlag, "o", "", "Alias for --output")
 	flag.Parse()
+
+	if *versionFlag {
+		fmt.Printf("gitpulse %s\n", version)
+		return
+	}
 
 	repoFlagExplicit := false
 	flag.Visit(func(f *flag.Flag) {

@@ -31,17 +31,17 @@ type Result struct {
 
 // Options configures the asynchronous summarization worker pool.
 type Options struct {
-	RepoRoot             string // default repo root when SubmitForRepo is not used
-	Concurrency          int
-	MaxDiffChars         int
-	RequestInterval      time.Duration // minimum spacing between AI calls across all workers
-	CircuitBreakCount    int           // consecutive 429s before pausing queue (default 3)
-	RateLimitCooldown    time.Duration // global cooldown after a 429 without Retry-After (default 10s)
-	Excludes             []string
-	Language             string
-	Summarizer           ai.Summarizer
-	Store                *store.Store
-	DiffLoader           func(repoRoot, hash string, maxChars int, excludes []string) (git.CommitDiff, error)
+	RepoRoot          string // default repo root when SubmitForRepo is not used
+	Concurrency       int
+	MaxDiffChars      int
+	RequestInterval   time.Duration // minimum spacing between AI calls across all workers
+	CircuitBreakCount int           // consecutive 429s before pausing queue (default 3)
+	RateLimitCooldown time.Duration // global cooldown after a 429 without Retry-After (default 10s)
+	Excludes          []string
+	Language          string
+	Summarizer        ai.Summarizer
+	Store             *store.Store
+	DiffLoader        func(repoRoot, hash string, maxChars int, excludes []string) (git.CommitDiff, error)
 }
 
 // Pool runs bounded concurrent AI summarization jobs across one or more repos
