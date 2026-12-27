@@ -56,6 +56,16 @@ type fullDiffLoadedMsg struct {
 	err      error
 }
 
+type askCommitResultMsg struct {
+	reqID    int
+	repoRoot string
+	hash     string
+	question string
+	answer   string
+	model    string
+	err      error
+}
+
 func (m Model) loadRepoCmd(repoIdx int, showToast bool) tea.Cmd {
 	if repoIdx < 0 || repoIdx >= len(m.repos) {
 		return nil
@@ -170,5 +180,28 @@ func loadFullDiffCmd(repoRoot, hash string) tea.Cmd {
 	return func() tea.Msg {
 		diff, err := git.GetFullCommitDiff(repoRoot, hash, 200000)
 		return fullDiffLoadedMsg{repoRoot: repoRoot, hash: hash, diff: diff, err: err}
+	}
+}
+
+func askCommitCmd(reqID int, repoRoot string, sum ai.Summarizer, req ai.AskCommitRequest) tea.Cmd {
+	return func() tea.Msg {
+		// If the user submits a question before the full diff finishes loading, fetch it on demand.
+		if req.Diff.Diff == "" && req.Diff.Stat == "" && repoRoot != "" && req.Commit.Hash != "" {
+			if diff, err := git.GetFullCommitDiff(repoRoot, req.Commit.Hash, 32000); err == nil {
+				req.Diff = diff
+			}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		answer, err := sum.AskCommit(ctx, req)
+		return askCommitResultMsg{
+			reqID:    reqID,
+			repoRoot: repoRoot,
+			hash:     req.Commit.Hash,
+			question: req.Question,
+			answer:   answer,
+			model:    sum.ModelName(),
+			err:      err,
+		}
 	}
 }

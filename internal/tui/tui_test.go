@@ -499,3 +499,127 @@ func TestP1CatchUpWaitRefreshAllExportAndDiffWrap(t *testing.T) {
 		t.Fatalf("expected 'w' to toggle detailWrap off, wrap=%v", m.detailWrap)
 	}
 }
+
+func TestDetailAskCustomPromptMultiTurnAndHistory(t *testing.T) {
+	origCopy := copyToClipboard
+	defer func() { copyToClipboard = origCopy }()
+	var copied string
+	copyToClipboard = func(text string) error {
+		copied = text
+		return nil
+	}
+
+	now := time.Now()
+	m := NewModel(Options{
+		RepoRoot:   "/tmp/demo",
+		Summarizer: &ai.MockClient{},
+		ModelName:  "mock-ai",
+		Language:   "zh-CN",
+		Limit:      20,
+	})
+	m.repos[0].Commits = []git.Commit{
+		{Hash: "1111111aaaa", ShortHash: "1111111", Author: "Alice", Date: now, Subject: "feat: add auth middleware"},
+	}
+	m.repos[0].Records["1111111aaaa"] = store.Record{
+		CommitHash: "1111111aaaa",
+		ShortHash:  "1111111",
+		ChangeType: "feat",
+		RiskLevel:  "high",
+		Brief:      "新增 JWT 鉴权中间件",
+		Model:      "mock-ai",
+	}
+
+	// Open fullscreen detail view and load diff.
+	updated, _ := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	updated, _ = m.Update(fullDiffLoadedMsg{
+		repoRoot: "/tmp/demo",
+		hash:     "1111111aaaa",
+		diff: git.CommitDiff{
+			Stat: "auth.go | 20 ++++++++++++++++++++",
+			Diff: "diff --git a/auth.go b/auth.go\n+func CheckJWT() {}",
+		},
+	})
+	m = updated.(Model)
+
+	// Press 'a' -> enters Ask AI input bar.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	m = updated.(Model)
+	if !m.detailAsking {
+		t.Fatal("expected detailAsking=true after pressing 'a' in detail view")
+	}
+	if !strings.Contains(m.View(), "Ask AI >") {
+		t.Fatalf("expected Ask AI prompt bar in detail view:\n%s", m.View())
+	}
+
+	// Typing '?' inside Ask AI input must NOT open help modal.
+	for _, r := range "有没有并发风险?" {
+		updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = updated.(Model)
+	}
+	if m.helpMode {
+		t.Fatal("typing '?' inside Ask AI input should not open help modal")
+	}
+	if m.askInput.Value() != "有没有并发风险?" {
+		t.Fatalf("unexpected askInput value: %q", m.askInput.Value())
+	}
+
+	// Press Enter -> sends async askCommitCmd and shows live thinking indicator.
+	updated, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	if m.detailAsking || !m.detailAskLoading || cmd == nil {
+		t.Fatalf("expected detailAsking=false, detailAskLoading=true, cmd!=nil; got asking=%v loading=%v", m.detailAsking, m.detailAskLoading)
+	}
+	if !strings.Contains(m.View(), "AI 正在思考") {
+		t.Fatalf("expected thinking banner while waiting for AI:\n%s", m.View())
+	}
+
+	// Execute async command and deliver askCommitResultMsg.
+	msg := cmd()
+	updated, _ = m.Update(msg)
+	m = updated.(Model)
+	if m.detailAskLoading {
+		t.Fatal("expected detailAskLoading=false after askCommitResultMsg")
+	}
+	view := m.View()
+	if !strings.Contains(view, "AI 追问问答 (1):") || !strings.Contains(view, "有没有并发风险?") || !strings.Contains(view, "[Mock 回答 1111111]") {
+		t.Fatalf("expected Q1/A1 rendered in detail view:\n%s", view)
+	}
+
+	// Press 'a' again, press Up to recall previous question from history, then Esc cancels without exiting detail view.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyUp})
+	m = updated.(Model)
+	if m.askInput.Value() != "有没有并发风险?" {
+		t.Fatalf("expected Up arrow to recall prompt history, got %q", m.askInput.Value())
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+	if m.detailAsking || !m.detailMode {
+		t.Fatalf("expected Esc in Ask input to close input bar while keeping detailMode=true; asking=%v detail=%v", m.detailAsking, m.detailMode)
+	}
+
+	// Ask a second follow-up question to verify multi-turn context propagation.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+	m = updated.(Model)
+	for _, r := range "怎么补单测" {
+		updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		m = updated.(Model)
+	}
+	updated, cmd2 := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	updated, _ = m.Update(cmd2())
+	m = updated.(Model)
+	content := m.buildFullDetailContent()
+	if !strings.Contains(content, "AI 追问问答 (2):") || !strings.Contains(content, "已附带前 1 轮上下文") {
+		t.Fatalf("expected multi-turn Q&A with prior history context:\n%s", content)
+	}
+
+	// Press 'Y' to copy the latest Q&A answer.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("Y")})
+	m = updated.(Model)
+	if !strings.Contains(copied, "Q: 怎么补单测") || !strings.Contains(copied, "A (mock-ai):") {
+		t.Fatalf("unexpected copied Q&A text: %q", copied)
+	}
+}

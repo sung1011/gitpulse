@@ -46,6 +46,10 @@ func (f *fakeSummarizer) SummarizeCatchUp(ctx context.Context, req ai.CatchUpReq
 	return "catchup", nil
 }
 
+func (f *fakeSummarizer) AskCommit(ctx context.Context, req ai.AskCommitRequest) (string, error) {
+	return "answer: " + req.Question, nil
+}
+
 func fakeDiffLoader(repoRoot, hash string, maxChars int, excludes []string) (git.CommitDiff, error) {
 	return git.CommitDiff{Stat: "a.go | 1 +", Diff: "+line"}, nil
 }

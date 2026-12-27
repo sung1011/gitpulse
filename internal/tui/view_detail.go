@@ -28,19 +28,39 @@ func (m Model) renderFullscreenDetail(width int) string {
 		scrollPct,
 	)
 
-	footer := "↑/↓ j/k 滚动 • u/d 翻页 • g/G 顶/底 • w 换行 • y 复制 • r 重总结 • ? 帮助 • Esc/Enter 返回"
-	return strings.Join([]string{
+	footer := "↑/↓ j/k 滚动 • u/d 翻页 • a 问 AI • w 换行 • y/Y 复制摘要/问答 • r 重总结 • ? 帮助 • Esc 返回"
+	if m.detailAsking {
+		footer = "Enter 发送提问 • ↑/↓ 历史提问 • Esc 取消输入"
+	}
+
+	parts := []string{
 		headerStyle.Width(width).Render(headerText),
 		m.detailViewport.View(),
+	}
+	if m.detailAsking {
+		parts = append(parts, searchBarStyle.Width(width).Render(m.askInput.View()))
+	} else if m.isViewingPendingAsk() {
+		maxQ := max(16, width-28)
+		askingText := fmt.Sprintf("%s AI 正在思考「%s」…", m.spinner.View(), padOrTruncate(m.detailAskPendingQ, maxQ))
+		parts = append(parts, searchBarStyle.Width(width).Render(pendingIconStyle.Render(askingText)))
+	}
+	parts = append(parts,
 		m.renderStatusLine(),
 		footerStyle.Render(footer),
-	}, "\n")
+	)
+	return strings.Join(parts, "\n")
 }
 
 func (m Model) buildFullDetailContent() string {
+	content, _ := m.buildFullDetailContentWithQAOffset()
+	return content
+}
+
+func (m Model) buildFullDetailContentWithQAOffset() (string, int) {
 	c := m.detailCommit
 	r := m.repoAt(m.detailRepoIdx)
 	var b strings.Builder
+	qaScrollOffset := -1
 
 	fmt.Fprintf(&b, "%s %s\n", sectionTitleStyle.Render("Commit:"), c.Hash)
 	fmt.Fprintf(&b, "%s %s <%s>\n", sectionTitleStyle.Render("Author:"), c.Author, c.Date.Format("2006-01-02 15:04:05"))
@@ -74,13 +94,58 @@ func (m Model) buildFullDetailContent() string {
 		}
 	}
 
+	qas := m.currentDetailQAs()
+	if len(qas) > 0 {
+		wrapW := max(24, m.detailViewport.Width-6)
+		b.WriteString("\n")
+		sectionLine := strings.Count(b.String(), "\n")
+		fmt.Fprintf(&b, "%s\n", sectionTitleStyle.Render(fmt.Sprintf("AI 追问问答 (%d):", len(qas))))
+		for i, qa := range qas {
+			if i == len(qas)-1 {
+				if i == 0 {
+					qaScrollOffset = sectionLine
+				} else {
+					qaScrollOffset = strings.Count(b.String(), "\n")
+				}
+			}
+			qWrapped := wrapText(qa.Question, wrapW)
+			qLines := strings.Split(qWrapped, "\n")
+			for j, ql := range qLines {
+				if j == 0 {
+					fmt.Fprintf(&b, "  %s %s\n", authorStyle.Render(fmt.Sprintf("Q%d:", i+1)), normalRowStyle.Render(ql))
+				} else {
+					fmt.Fprintf(&b, "      %s\n", normalRowStyle.Render(ql))
+				}
+			}
+			if qa.Err != "" {
+				errWrapped := wrapText("失败: "+qa.Err, wrapW)
+				for _, el := range strings.Split(errWrapped, "\n") {
+					fmt.Fprintf(&b, "  %s\n", errIconStyle.Render(el))
+				}
+			} else {
+				modelTag := ""
+				if qa.Model != "" {
+					modelTag = " (" + qa.Model + ")"
+				}
+				fmt.Fprintf(&b, "  %s\n", okIconStyle.Render(fmt.Sprintf("A%d%s:", i+1, modelTag)))
+				ansWrapped := wrapText(strings.TrimSpace(qa.Answer), wrapW)
+				for _, al := range strings.Split(ansWrapped, "\n") {
+					fmt.Fprintf(&b, "    %s\n", normalRowStyle.Render(al))
+				}
+			}
+			if i < len(qas)-1 {
+				b.WriteString("\n")
+			}
+		}
+	}
+
 	if m.detailLoading {
 		b.WriteString("\n" + pendingIconStyle.Render("正在加载完整文件清单与 Diff…") + "\n")
-		return b.String()
+		return b.String(), qaScrollOffset
 	}
 	if m.detailErr != "" {
 		b.WriteString("\n" + errIconStyle.Render("加载 Diff 失败: "+m.detailErr) + "\n")
-		return b.String()
+		return b.String(), qaScrollOffset
 	}
 
 	if m.detailDiff.Stat != "" {
@@ -103,7 +168,7 @@ func (m Model) buildFullDetailContent() string {
 		b.WriteString("\n" + badgeDimStyle.Render("（无文本 Diff 内容）") + "\n")
 	}
 
-	return b.String()
+	return b.String(), qaScrollOffset
 }
 
 func colorizeDiff(diff string, wrapWidth int) string {

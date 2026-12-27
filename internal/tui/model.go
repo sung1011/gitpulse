@@ -69,6 +69,14 @@ type listItem struct {
 	commit  git.Commit
 }
 
+type commitQA struct {
+	Question string
+	Answer   string
+	Model    string
+	Err      string
+	AskedAt  time.Time
+}
+
 // Model is the Bubble Tea state machine for gitpulse.
 type Model struct {
 	opts Options
@@ -110,6 +118,19 @@ type Model struct {
 	detailWrap     bool
 	detailViewport viewport.Model
 
+	// Custom AI Q&A state inside Commit detail view.
+	detailAsking      bool
+	askInput          textinput.Model
+	detailAskLoading  bool
+	detailAskReqID    int
+	detailAskPendingQ string
+	detailAskRepoRoot string
+	detailAskHash     string
+	detailQAs         map[string][]commitQA
+	askPromptHistory  []string
+	askHistoryIdx     int
+	askDraft          string
+
 	width     int
 	height    int
 	spinner   spinner.Model
@@ -127,6 +148,12 @@ func NewModel(opts Options) Model {
 	ti.Placeholder = "输入关键词、作者、仓库、类型或风险（空格多条件，Enter 确认，Esc 清除）"
 	ti.Prompt = "/ "
 	ti.CharLimit = 128
+
+	aiInput := textinput.New()
+	aiInput.Placeholder = "输入想问 AI 的问题，如：有无并发/兼容风险？影响哪些调用方？(Enter 发送，↑/↓ 历史，Esc 取消)"
+	aiInput.Prompt = "Ask AI > "
+	aiInput.CharLimit = 500
+	aiInput.Width = 76
 
 	vp := viewport.New(96, 24)
 	cvp := viewport.New(76, 16)
@@ -181,6 +208,9 @@ func NewModel(opts Options) Model {
 		firstParent:     opts.FirstParent,
 		detailWrap:      true,
 		searchInput:     ti,
+		askInput:        aiInput,
+		detailQAs:       make(map[string][]commitQA),
+		askHistoryIdx:   -1,
 		detailViewport:  vp,
 		catchUpViewport: cvp,
 		spinner:         sp,
@@ -393,6 +423,56 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case askCommitResultMsg:
+		key := commitQAKey(msg.repoRoot, msg.hash)
+		if m.detailQAs == nil {
+			m.detailQAs = make(map[string][]commitQA)
+		}
+		entry := commitQA{
+			Question: msg.question,
+			Answer:   msg.answer,
+			Model:    msg.model,
+			AskedAt:  time.Now(),
+		}
+		if msg.err != nil {
+			entry.Err = msg.err.Error()
+		}
+		m.detailQAs[key] = append(m.detailQAs[key], entry)
+
+		if msg.reqID == m.detailAskReqID {
+			m.detailAskLoading = false
+			m.detailAskPendingQ = ""
+			m.detailAskRepoRoot = ""
+			m.detailAskHash = ""
+		}
+
+		r := m.repoAt(m.detailRepoIdx)
+		viewingSameCommit := m.detailMode && r != nil && r.Root == msg.repoRoot && m.detailCommit.Hash == msg.hash
+		if viewingSameCommit {
+			m.resizeDetailViewport()
+			content, qaOffset := m.buildFullDetailContentWithQAOffset()
+			m.detailViewport.SetContent(content)
+			if qaOffset >= 0 {
+				m.detailViewport.SetYOffset(qaOffset)
+			}
+			if msg.err != nil {
+				m.statusMsg = fmt.Sprintf("AI 提问失败: %v（按 a 后按 ↑ 可重发）", msg.err)
+				m.statusErr = true
+			} else {
+				m.statusMsg = "✓ AI 已回复（按 a 可继续追问，按 Y 复制最新回答）"
+				m.statusErr = false
+			}
+		} else {
+			if msg.err != nil {
+				m.statusMsg = fmt.Sprintf("AI 提问失败 (%s): %v", shortHash(msg.hash), msg.err)
+				m.statusErr = true
+			} else {
+				m.statusMsg = fmt.Sprintf("✓ AI 已回复 %s 的提问（按 Enter 打开详情查看）", shortHash(msg.hash))
+				m.statusErr = false
+			}
+		}
+		return m, nil
+
 	case tea.KeyMsg:
 		if msg.String() == "ctrl+c" {
 			return m, tea.Quit
@@ -404,7 +484,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if !m.searching && msg.String() == "?" {
+		if !m.searching && !m.detailAsking && msg.String() == "?" {
 			m.helpMode = true
 			return m, nil
 		}
@@ -429,11 +509,61 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 	if m.detailMode {
+		if m.detailAsking {
+			var cmd tea.Cmd
+			m.askInput, cmd = m.askInput.Update(msg)
+			return m, cmd
+		}
 		var cmd tea.Cmd
 		m.detailViewport, cmd = m.detailViewport.Update(msg)
 		return m, cmd
 	}
+	if m.searching {
+		var cmd tea.Cmd
+		m.searchInput, cmd = m.searchInput.Update(msg)
+		return m, cmd
+	}
 	return m, nil
+}
+
+func commitQAKey(repoRoot, hash string) string {
+	return repoRoot + "\x00" + hash
+}
+
+func (m Model) isViewingPendingAsk() bool {
+	if !m.detailAskLoading || !m.detailMode {
+		return false
+	}
+	r := m.repoAt(m.detailRepoIdx)
+	return r != nil && r.Root == m.detailAskRepoRoot && m.detailCommit.Hash == m.detailAskHash
+}
+
+func (m Model) currentDetailQAs() []commitQA {
+	r := m.repoAt(m.detailRepoIdx)
+	if r == nil || m.detailQAs == nil {
+		return nil
+	}
+	return m.detailQAs[commitQAKey(r.Root, m.detailCommit.Hash)]
+}
+
+func (m *Model) copyLatestDetailQA() {
+	qas := m.currentDetailQAs()
+	for i := len(qas) - 1; i >= 0; i-- {
+		if qas[i].Err == "" && strings.TrimSpace(qas[i].Answer) != "" {
+			text := fmt.Sprintf("Commit: %s (%s)\nQ: %s\n\nA (%s):\n%s",
+				m.detailCommit.ShortHash, m.detailCommit.Subject, qas[i].Question, qas[i].Model, qas[i].Answer)
+			if err := copyToClipboard(text); err != nil {
+				m.statusMsg = fmt.Sprintf("复制问答失败: %v", err)
+				m.statusErr = true
+			} else {
+				m.statusMsg = "已复制最新 AI 问答到剪贴板"
+				m.statusErr = false
+			}
+			return
+		}
+	}
+	m.statusMsg = "当前 commit 暂无可复制的 AI 问答（按 a 向 AI 提问）"
+	m.statusErr = false
 }
 
 func (m *Model) resizeDetailViewport() {
@@ -441,12 +571,21 @@ func (m *Model) resizeDetailViewport() {
 	if vpW < 60 {
 		vpW = 60
 	}
-	vpH := m.height - 4
-	if vpH < 10 {
-		vpH = 10
+	extraBar := 0
+	if m.detailAsking || m.isViewingPendingAsk() {
+		extraBar = 1
+	}
+	vpH := m.height - 4 - extraBar
+	if vpH < 8 {
+		vpH = 8
 	}
 	m.detailViewport.Width = vpW
 	m.detailViewport.Height = vpH
+	inputW := vpW - 14
+	if inputW < 20 {
+		inputW = 20
+	}
+	m.askInput.Width = inputW
 	if m.detailMode {
 		m.refreshDetailViewportContent()
 	}

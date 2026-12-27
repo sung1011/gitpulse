@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
+	"github.com/sung1011/gitpulse/internal/ai"
 	"github.com/sung1011/gitpulse/internal/git"
 )
 
@@ -111,10 +112,32 @@ func (m Model) updateSearchKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m Model) updateDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	if m.detailAsking {
+		return m.updateDetailAskKey(msg)
+	}
+
 	switch msg.String() {
 	case "esc", "q", "enter", "backspace":
 		m.detailMode = false
 		return m, nil
+	case "a":
+		if m.opts.Summarizer == nil {
+			m.statusMsg = "未配置 AI 模型，无法向 AI 提问"
+			m.statusErr = true
+			return m, nil
+		}
+		if m.detailAskLoading {
+			m.statusMsg = "正在等待上一条 AI 提问回复，请稍候…"
+			m.statusErr = false
+			return m, nil
+		}
+		m.detailAsking = true
+		m.askHistoryIdx = -1
+		m.askDraft = ""
+		m.askInput.SetValue("")
+		m.askInput.Focus()
+		m.resizeDetailViewport()
+		return m, textinput.Blink
 	case "w":
 		m.detailWrap = !m.detailWrap
 		m.refreshDetailViewportContent()
@@ -127,6 +150,9 @@ func (m Model) updateDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case "y":
 		m.copyCommit(m.detailRepoIdx, m.detailCommit)
+		return m, nil
+	case "Y":
+		m.copyLatestDetailQA()
 		return m, nil
 	case "r":
 		m.regenerateCommit(m.detailRepoIdx, m.detailCommit)
@@ -142,6 +168,112 @@ func (m Model) updateDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	var cmd tea.Cmd
 	m.detailViewport, cmd = m.detailViewport.Update(msg)
+	return m, cmd
+}
+
+func (m Model) updateDetailAskKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch msg.String() {
+	case "esc":
+		m.detailAsking = false
+		m.askInput.Blur()
+		m.askHistoryIdx = -1
+		m.askDraft = ""
+		m.resizeDetailViewport()
+		return m, nil
+	case "up":
+		if len(m.askPromptHistory) > 0 {
+			if m.askHistoryIdx == -1 {
+				m.askDraft = m.askInput.Value()
+				m.askHistoryIdx = len(m.askPromptHistory) - 1
+			} else if m.askHistoryIdx > 0 {
+				m.askHistoryIdx--
+			}
+			m.askInput.SetValue(m.askPromptHistory[m.askHistoryIdx])
+			m.askInput.CursorEnd()
+		}
+		return m, nil
+	case "down":
+		if m.askHistoryIdx >= 0 {
+			if m.askHistoryIdx < len(m.askPromptHistory)-1 {
+				m.askHistoryIdx++
+				m.askInput.SetValue(m.askPromptHistory[m.askHistoryIdx])
+			} else {
+				m.askHistoryIdx = -1
+				m.askInput.SetValue(m.askDraft)
+			}
+			m.askInput.CursorEnd()
+		}
+		return m, nil
+	case "enter":
+		question := strings.TrimSpace(m.askInput.Value())
+		m.detailAsking = false
+		m.askInput.SetValue("")
+		m.askInput.Blur()
+		m.askHistoryIdx = -1
+		m.askDraft = ""
+		if question == "" {
+			m.resizeDetailViewport()
+			return m, nil
+		}
+		if len(m.askPromptHistory) == 0 || m.askPromptHistory[len(m.askPromptHistory)-1] != question {
+			m.askPromptHistory = append(m.askPromptHistory, question)
+			if len(m.askPromptHistory) > 50 {
+				m.askPromptHistory = m.askPromptHistory[len(m.askPromptHistory)-50:]
+			}
+		}
+
+		r := m.repoAt(m.detailRepoIdx)
+		repoRoot := ""
+		var existingSummary *ai.Summary
+		if r != nil {
+			repoRoot = r.Root
+			if rec, ok := r.Records[m.detailCommit.Hash]; ok && rec.Brief != "" {
+				existingSummary = &ai.Summary{
+					Type:       rec.ChangeType,
+					Risk:       rec.RiskLevel,
+					RiskReason: rec.RiskReason,
+					Brief:      rec.Brief,
+					Details:    rec.Details,
+				}
+			}
+		}
+
+		var history []ai.AskCommitTurn
+		for _, qa := range m.currentDetailQAs() {
+			if qa.Err == "" && strings.TrimSpace(qa.Answer) != "" {
+				history = append(history, ai.AskCommitTurn{
+					Question: qa.Question,
+					Answer:   qa.Answer,
+				})
+			}
+		}
+
+		m.detailAskReqID++
+		m.detailAskLoading = true
+		m.detailAskPendingQ = question
+		m.detailAskRepoRoot = repoRoot
+		m.detailAskHash = m.detailCommit.Hash
+		m.statusMsg = fmt.Sprintf("已向 AI 发送提问：%s", padOrTruncate(question, 40))
+		m.statusErr = false
+		m.resizeDetailViewport()
+
+		req := ai.AskCommitRequest{
+			Commit:   m.detailCommit,
+			Diff:     m.detailDiff,
+			Summary:  existingSummary,
+			History:  history,
+			Question: question,
+			Language: m.opts.Language,
+		}
+		return m, askCommitCmd(m.detailAskReqID, repoRoot, m.opts.Summarizer, req)
+	}
+
+	prev := m.askInput.Value()
+	var cmd tea.Cmd
+	m.askInput, cmd = m.askInput.Update(msg)
+	if m.askInput.Value() != prev {
+		m.askHistoryIdx = -1
+	}
 	return m, cmd
 }
 
@@ -234,6 +366,11 @@ func (m Model) updateListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.detailLoading = true
 			m.detailDiff = git.CommitDiff{}
 			m.detailErr = ""
+			m.detailAsking = false
+			m.askInput.SetValue("")
+			m.askInput.Blur()
+			m.askHistoryIdx = -1
+			m.askDraft = ""
 			m.resizeDetailViewport()
 			m.refreshDetailViewportContent()
 			m.detailViewport.GotoTop()

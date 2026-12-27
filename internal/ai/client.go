@@ -27,10 +27,11 @@ func (e *RateLimitError) Error() string {
 	return fmt.Sprintf("HTTP %d 限流: %s", e.StatusCode, e.Message)
 }
 
-// Summarizer generates structured commit summaries and cross-repo Catch-Up briefings.
+// Summarizer generates structured commit summaries, Catch-Up briefings, and commit Q&A answers.
 type Summarizer interface {
 	Summarize(ctx context.Context, req SummarizeRequest) (Summary, error)
 	SummarizeCatchUp(ctx context.Context, req CatchUpRequest) (string, error)
+	AskCommit(ctx context.Context, req AskCommitRequest) (string, error)
 	ModelName() string
 }
 
@@ -92,6 +93,13 @@ func (c *OpenAIClient) Summarize(ctx context.Context, req SummarizeRequest) (Sum
 }
 
 func (c *OpenAIClient) chatText(ctx context.Context, systemPrompt, userPrompt string) (string, error) {
+	return c.chatMessages(ctx, []chatMessage{
+		{Role: "system", Content: systemPrompt},
+		{Role: "user", Content: userPrompt},
+	})
+}
+
+func (c *OpenAIClient) chatMessages(ctx context.Context, messages []chatMessage) (string, error) {
 	if c.baseURL == "" {
 		return "", errors.New("AI base_url is not configured")
 	}
@@ -103,11 +111,8 @@ func (c *OpenAIClient) chatText(ctx context.Context, systemPrompt, userPrompt st
 	}
 
 	payload := chatCompletionRequest{
-		Model: c.model,
-		Messages: []chatMessage{
-			{Role: "system", Content: systemPrompt},
-			{Role: "user", Content: userPrompt},
-		},
+		Model:       c.model,
+		Messages:    messages,
 		Temperature: 0.2,
 	}
 
