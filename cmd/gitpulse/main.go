@@ -5,9 +5,11 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -143,13 +145,14 @@ func main() {
 	}
 
 	pool := worker.NewPool(worker.Options{
-		RepoRoot:     primaryRoot,
-		Concurrency:  cfg.Concurrency,
-		MaxDiffChars: cfg.MaxDiffChars,
-		Excludes:     cfg.ExcludePatterns,
-		Language:     cfg.Language,
-		Summarizer:   summarizer,
-		Store:        st,
+		RepoRoot:        primaryRoot,
+		Concurrency:     cfg.Concurrency,
+		MaxDiffChars:    cfg.MaxDiffChars,
+		RequestInterval: time.Duration(cfg.RequestInterval()) * time.Millisecond,
+		Excludes:        cfg.ExcludePatterns,
+		Language:        cfg.Language,
+		Summarizer:      summarizer,
+		Store:           st,
 	})
 	defer pool.Close()
 
@@ -221,12 +224,30 @@ func main() {
 	})
 
 	prog := tea.NewProgram(model, tea.WithAltScreen())
-	if _, err := prog.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "gitpulse: TUI error: %v\n", err)
+
+	// Gracefully quit TUI on SIGTERM/SIGHUP (e.g. closing terminal tab) so last_viewed_at is persisted.
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGHUP)
+	doneSig := make(chan struct{})
+	go func() {
+		select {
+		case <-sigCh:
+			prog.Quit()
+		case <-doneSig:
+		}
+	}()
+
+	_, runErr := prog.Run()
+	signal.Stop(sigCh)
+	close(doneSig)
+
+	// Persist last viewed timestamp on exit so next launch auto-catches up on newer commits.
+	_ = st.SetLastViewedAt(time.Now())
+
+	if runErr != nil {
+		fmt.Fprintf(os.Stderr, "gitpulse: TUI error: %v\n", runErr)
 		os.Exit(1)
 	}
-	// Persist last viewed timestamp on clean exit so next launch auto-catches up on newer commits.
-	_ = st.SetLastViewedAt(time.Now())
 }
 
 type catchUpRepoInput struct {

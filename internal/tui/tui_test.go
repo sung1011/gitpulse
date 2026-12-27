@@ -369,3 +369,55 @@ func TestAllTabGlobalTimelineAndCatchUp(t *testing.T) {
 		t.Fatal("expected Esc to close catchUpMode")
 	}
 }
+
+func TestWrapTextAndAsyncRepoLoaded(t *testing.T) {
+	// 1. CJK soft wrap should split lines exceeding maxWidth without losing text.
+	longLine := "这是一段非常长的中文简报测试文本用于验证弹窗内自动换行逻辑不会截断右侧内容"
+	wrapped := wrapText(longLine, 20)
+	parts := strings.Split(wrapped, "\n")
+	if len(parts) < 3 {
+		t.Fatalf("expected wrapped into >=3 lines, got %d: %q", len(parts), wrapped)
+	}
+	if strings.ReplaceAll(wrapped, "\n", "") != longLine {
+		t.Fatalf("wrapText lost characters: %q", wrapped)
+	}
+
+	// 2. Async repoLoadedMsg populates branch/commits and persists last_viewed_at when no Catch-Up triggers.
+	st, err := store.Open(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	m := NewModel(Options{
+		RepoRoot:   "/tmp/async-repo",
+		Store:      st,
+		Summarizer: &ai.MockClient{},
+		ModelName:  "mock-ai",
+		Limit:      20,
+	})
+	updated, cmd := m.Update(repoLoadedMsg{
+		repoIdx:   0,
+		branch:    "main",
+		commits:   []git.Commit{{Hash: "aaa111", ShortHash: "aaa111", Author: "Alice", Date: now, Subject: "feat: async"}},
+		showToast: true,
+	})
+	m = updated.(Model)
+	if m.activeRepo().Branch != "main" || len(m.activeRepo().Commits) != 1 || !m.activeRepo().Initialized {
+		t.Fatalf("expected async repoLoadedMsg to populate state, branch=%q commits=%d init=%v",
+			m.activeRepo().Branch, len(m.activeRepo().Commits), m.activeRepo().Initialized)
+	}
+	if cmd == nil {
+		t.Fatal("expected saveLastViewedCmd to be returned after initial load")
+	}
+	// Execute batch/cmd to persist LastViewedAt in memory store.
+	if batch, ok := cmd().(tea.BatchMsg); ok {
+		for _, c := range batch {
+			if c != nil {
+				c()
+			}
+		}
+	}
+	if st.LastViewedAt().IsZero() {
+		t.Fatal("expected LastViewedAt to be persisted on startup when no catchup is shown")
+	}
+}

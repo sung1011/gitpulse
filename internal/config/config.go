@@ -66,6 +66,7 @@ type Config struct {
 	Repos                []RepoConfig `yaml:"repos"`
 	BackgroundSummarize  *bool        `yaml:"background_summarize"`
 	FetchIntervalSeconds *int         `yaml:"fetch_interval_seconds"`
+	RequestIntervalMs    *int         `yaml:"request_interval_ms"`
 }
 
 // FetchInterval returns the periodic remote fetch interval in seconds (default 60; <=0 disables auto-fetch).
@@ -76,10 +77,18 @@ func (c Config) FetchInterval() int {
 	return *c.FetchIntervalSeconds
 }
 
-// ShouldBackgroundSummarize returns whether secondary repos summarize new commits in the background (default true).
+// RequestInterval returns the minimum delay between AI API calls in milliseconds (default 600; <=0 disables pacing).
+func (c Config) RequestInterval() int {
+	if c.RequestIntervalMs == nil {
+		return 600
+	}
+	return *c.RequestIntervalMs
+}
+
+// ShouldBackgroundSummarize returns whether secondary repos summarize new commits in the background (default false).
 func (c Config) ShouldBackgroundSummarize() bool {
 	if c.BackgroundSummarize == nil {
-		return true
+		return false
 	}
 	return *c.BackgroundSummarize
 }
@@ -248,6 +257,9 @@ func Load(configPath string) (Config, error) {
 			}
 			if fileCfg.FetchIntervalSeconds != nil {
 				cfg.FetchIntervalSeconds = fileCfg.FetchIntervalSeconds
+			}
+			if fileCfg.RequestIntervalMs != nil {
+				cfg.RequestIntervalMs = fileCfg.RequestIntervalMs
 			}
 		} else if configPath != "" {
 			return cfg, err

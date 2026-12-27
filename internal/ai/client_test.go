@@ -3,9 +3,11 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/sung1011/gitpulse/internal/git"
 )
@@ -62,5 +64,35 @@ func TestOpenAIClientSummarize(t *testing.T) {
 	}
 	if sum.Brief != "优化配置加载逻辑" {
 		t.Fatalf("unexpected brief: %q", sum.Brief)
+	}
+}
+
+func TestOpenAIClientRateLimitError(t *testing.T) {
+	attempts := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		attempts++
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = w.Write([]byte(`{"error":"rpm exceeded"}`))
+	}))
+	defer srv.Close()
+
+	client := NewOpenAIClient(srv.URL, "test-key", "gemini-2.5-flash")
+	client.backoffBase = 5 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	_, err := client.Summarize(ctx, SummarizeRequest{
+		Commit: git.Commit{ShortHash: "abc1234", Author: "Alice", Subject: "feat: test"},
+	})
+	var rlErr *RateLimitError
+	if !errors.As(err, &rlErr) {
+		t.Fatalf("expected RateLimitError, got %T: %v", err, err)
+	}
+	if rlErr.StatusCode != http.StatusTooManyRequests || attempts != 3 {
+		t.Fatalf("expected 3 attempts and HTTP 429, got attempts=%d status=%d", attempts, rlErr.StatusCode)
+	}
+	if d := parseRetryAfter("12"); d != 12*time.Second {
+		t.Fatalf("expected Retry-After 12s, got %v", d)
 	}
 }

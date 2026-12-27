@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"strings"
+
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
 )
@@ -201,4 +203,35 @@ func padOrTruncate(s string, width int) string {
 		return runewidth.Truncate(s, width, "…")
 	}
 	return runewidth.FillRight(s, width)
+}
+
+// wrapText soft-wraps multi-line text to maxWidth display columns, handling CJK wide runes cleanly.
+func wrapText(s string, maxWidth int) string {
+	if maxWidth <= 2 || s == "" {
+		return s
+	}
+	rawLines := strings.Split(s, "\n")
+	out := make([]string, 0, len(rawLines))
+	for _, line := range rawLines {
+		if runewidth.StringWidth(line) <= maxWidth {
+			out = append(out, line)
+			continue
+		}
+		var cur strings.Builder
+		curW := 0
+		for _, r := range line {
+			rw := runewidth.RuneWidth(r)
+			if curW+rw > maxWidth && curW > 0 {
+				out = append(out, cur.String())
+				cur.Reset()
+				curW = 0
+			}
+			cur.WriteRune(r)
+			curW += rw
+		}
+		if cur.Len() > 0 {
+			out = append(out, cur.String())
+		}
+	}
+	return strings.Join(out, "\n")
 }

@@ -8,9 +8,24 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 )
+
+// RateLimitError indicates the upstream AI provider returned HTTP 429 Too Many Requests.
+type RateLimitError struct {
+	StatusCode int
+	RetryAfter time.Duration
+	Message    string
+}
+
+func (e *RateLimitError) Error() string {
+	if e.RetryAfter > 0 {
+		return fmt.Sprintf("HTTP %d 限流 (建议等待 %s): %s", e.StatusCode, e.RetryAfter.Round(time.Second), e.Message)
+	}
+	return fmt.Sprintf("HTTP %d 限流: %s", e.StatusCode, e.Message)
+}
 
 // Summarizer generates structured commit summaries and cross-repo Catch-Up briefings.
 type Summarizer interface {
@@ -26,14 +41,17 @@ type OpenAIClient struct {
 	apiKey     string
 	model      string
 	httpClient *http.Client
+	// backoffBase is overrideable in unit tests so retry tests run quickly.
+	backoffBase time.Duration
 }
 
 // NewOpenAIClient constructs a new OpenAI-compatible client.
 func NewOpenAIClient(baseURL, apiKey, model string) *OpenAIClient {
 	return &OpenAIClient{
-		baseURL: strings.TrimRight(baseURL, "/"),
-		apiKey:  apiKey,
-		model:   model,
+		baseURL:     strings.TrimRight(baseURL, "/"),
+		apiKey:      apiKey,
+		model:       model,
+		backoffBase: 1500 * time.Millisecond,
 		httpClient: &http.Client{
 			Timeout: 45 * time.Second,
 		},
@@ -99,15 +117,26 @@ func (c *OpenAIClient) chatText(ctx context.Context, systemPrompt, userPrompt st
 	}
 
 	endpoint := c.baseURL + "/chat/completions"
+	baseBackoff := c.backoffBase
+	if baseBackoff <= 0 {
+		baseBackoff = 1500 * time.Millisecond
+	}
 
+	const maxAttempts = 3
 	var lastErr error
-	for attempt := 0; attempt < 2; attempt++ {
+	var nextDelay time.Duration
+
+	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
+			if nextDelay <= 0 {
+				nextDelay = baseBackoff * time.Duration(1<<(attempt-1))
+			}
 			select {
 			case <-ctx.Done():
 				return "", ctx.Err()
-			case <-time.After(1500 * time.Millisecond):
+			case <-time.After(nextDelay):
 			}
+			nextDelay = 0
 		}
 
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(bodyBytes))
@@ -122,6 +151,7 @@ func (c *OpenAIClient) chatText(ctx context.Context, systemPrompt, userPrompt st
 		resp, err := c.httpClient.Do(httpReq)
 		if err != nil {
 			lastErr = err
+			nextDelay = baseBackoff * time.Duration(1<<attempt)
 			continue
 		}
 
@@ -129,11 +159,32 @@ func (c *OpenAIClient) chatText(ctx context.Context, systemPrompt, userPrompt st
 		_ = resp.Body.Close()
 		if readErr != nil {
 			lastErr = readErr
+			nextDelay = baseBackoff * time.Duration(1<<attempt)
 			continue
 		}
 
-		if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
+		if resp.StatusCode == http.StatusTooManyRequests {
+			retryAfter := parseRetryAfter(resp.Header.Get("Retry-After"))
+			msg := strings.TrimSpace(string(respBytes))
+			if len(msg) > 200 {
+				msg = msg[:200] + "…"
+			}
+			lastErr = &RateLimitError{
+				StatusCode: resp.StatusCode,
+				RetryAfter: retryAfter,
+				Message:    msg,
+			}
+			if retryAfter > 0 {
+				nextDelay = min(retryAfter, 30*time.Second)
+			} else {
+				nextDelay = baseBackoff * time.Duration(2<<attempt)
+			}
+			continue
+		}
+
+		if resp.StatusCode >= 500 {
 			lastErr = fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+			nextDelay = baseBackoff * time.Duration(1<<attempt)
 			continue
 		}
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -155,6 +206,23 @@ func (c *OpenAIClient) chatText(ctx context.Context, systemPrompt, userPrompt st
 	}
 
 	return "", lastErr
+}
+
+// parseRetryAfter parses standard HTTP Retry-After header (seconds or HTTP-date).
+func parseRetryAfter(val string) time.Duration {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return 0
+	}
+	if secs, err := strconv.Atoi(val); err == nil && secs > 0 {
+		return time.Duration(secs) * time.Second
+	}
+	if t, err := http.ParseTime(val); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 func isLocalURL(u string) bool {

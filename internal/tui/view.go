@@ -226,14 +226,20 @@ func (m Model) renderCatchUpModal(width, height int) string {
 	var lines []string
 	lines = append(lines, pickerTitleStyle.Render(title))
 	lines = append(lines, badgeDimStyle.Render(strings.Repeat("─", innerW)))
-	lines = append(lines, m.catchUpViewport.View())
+
+	if m.catchUpLoading {
+		loadingText := fmt.Sprintf("%s 正在汇总 %d 条新提交生成 Catch-Up 简报…", m.spinner.View(), m.catchUpCount)
+		lines = append(lines, "", "  "+pendingIconStyle.Render(loadingText), "")
+	} else {
+		lines = append(lines, m.catchUpViewport.View())
+	}
 	lines = append(lines, "")
 
 	status := ""
 	if m.statusMsg != "" {
 		status = m.renderStatusLine() + "\n"
 	}
-	footer := fmt.Sprintf("↑/↓ j/k 滚动  •  y 复制简报  •  Esc / c / Enter 关闭")
+	footer := "↑/↓ j/k 滚动  •  y 复制简报  •  Esc / c / Enter 关闭"
 	lines = append(lines, status+footerStyle.Render(footer))
 
 	box := pickerBoxStyle.Width(boxW).Render(strings.Join(lines, "\n"))
@@ -242,15 +248,19 @@ func (m Model) renderCatchUpModal(width, height int) string {
 
 func (m Model) buildCatchUpBody() string {
 	if m.catchUpLoading {
-		return "\n  " + pendingIconStyle.Render(fmt.Sprintf("%s 正在汇总 %d 条新提交生成 Catch-Up 简报…", m.spinner.View(), m.catchUpCount))
+		return ""
+	}
+	wrapW := m.catchUpViewport.Width
+	if wrapW < 20 {
+		wrapW = 46
 	}
 	if m.catchUpErr != "" {
-		return "\n  " + errIconStyle.Render("生成 Catch-Up 简报失败: "+m.catchUpErr)
+		return "\n  " + errIconStyle.Render(wrapText("生成 Catch-Up 简报失败: "+m.catchUpErr, wrapW-2))
 	}
 	if strings.TrimSpace(m.catchUpContent) == "" {
 		return "\n  " + badgeDimStyle.Render("暂无简报内容")
 	}
-	return m.catchUpContent
+	return wrapText(m.catchUpContent, wrapW)
 }
 
 func (m Model) renderRepoPicker(width, height int) string {

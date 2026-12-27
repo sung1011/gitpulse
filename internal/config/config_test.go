@@ -47,6 +47,12 @@ func TestLoadNewAPIEnvAndYAML(t *testing.T) {
 	if cfg.Model != "gemini-2.5-flash" {
 		t.Fatalf("unexpected Model: %q", cfg.Model)
 	}
+	if cfg.ShouldBackgroundSummarize() {
+		t.Fatalf("expected default ShouldBackgroundSummarize=false")
+	}
+	if cfg.RequestInterval() != 600 {
+		t.Fatalf("expected default RequestInterval=600, got %d", cfg.RequestInterval())
+	}
 
 	// Verify YAML config file is respected when env vars are unset.
 	t.Setenv("NEWAPI_BASE_URL", "")
@@ -59,7 +65,8 @@ base_url: https://yaml-relay.example.com
 api_key: sk-from-yaml
 model: gemini-2.5-flash
 limit: 15
-background_summarize: false
+background_summarize: true
+request_interval_ms: 900
 repos:
   - ~/workspace/server
   - ~/workspace/client
@@ -76,8 +83,11 @@ repos:
 	if cfg2.BaseURL != "https://yaml-relay.example.com/v1" || cfg2.APIKey != "sk-from-yaml" || cfg2.Model != "gemini-2.5-flash" || cfg2.Limit != 15 {
 		t.Fatalf("unexpected yaml config: %+v", cfg2)
 	}
-	if cfg2.ShouldBackgroundSummarize() {
-		t.Fatalf("expected ShouldBackgroundSummarize=false")
+	if !cfg2.ShouldBackgroundSummarize() {
+		t.Fatalf("expected ShouldBackgroundSummarize=true from yaml")
+	}
+	if cfg2.RequestInterval() != 900 {
+		t.Fatalf("expected RequestInterval=900 from yaml, got %d", cfg2.RequestInterval())
 	}
 	if len(cfg2.Repos) != 4 ||
 		!strings.HasSuffix(cfg2.Repos[0].Path, "/workspace/server") || cfg2.Repos[0].Name != "" ||

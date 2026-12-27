@@ -44,8 +44,11 @@ language: "zh-CN"
 #   - ~/workspace/proto as protocol       # 自定义显示别名为 protocol
 #   - ~/workspace/admin as admin-panel
 #
-# 副仓有新提交时是否在后台提前调用 AI 总结（默认 true；设为 false 可在切过去时再总结以省 Token）
-# background_summarize: true
+# 副仓有新提交时是否在后台提前调用 AI 总结（默认 false，切到对应 Tab 再按需总结，避免冷启动触发限流）
+# background_summarize: false
+
+# 相邻两次 AI 请求的最小节流间隔（毫秒，默认 600；设为 0 关闭节流）
+# request_interval_ms: 600
 
 # 定时静默 git fetch 检查远端更新的间隔秒数（默认 60；设为 0 关闭定时 fetch，仍可按 F 手动检查）
 # fetch_interval_seconds: 60
