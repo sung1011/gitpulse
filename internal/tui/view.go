@@ -239,7 +239,7 @@ func (m Model) renderCatchUpModal(width, height int) string {
 	if m.statusMsg != "" {
 		status = m.renderStatusLine() + "\n"
 	}
-	footer := "↑/↓ j/k 滚动  •  y 复制简报  •  Esc / c / Enter 关闭"
+	footer := "↑/↓ j/k 滚动  •  r 刷新简报  •  y 复制简报  •  Esc / c / Enter 关闭"
 	lines = append(lines, status+footerStyle.Render(footer))
 
 	box := pickerBoxStyle.Width(boxW).Render(strings.Join(lines, "\n"))
@@ -373,6 +373,7 @@ func (m Model) renderHelpModal(width, height int) string {
 		items = []helpItem{
 			{"↑ / ↓  或  j / k", "上下滚动简报内容"},
 			{"g / G", "跳到顶部 / 底部"},
+			{"r", "基于最新 AI 摘要重新生成本简报"},
 			{"y", "一键复制简报到剪贴板"},
 			{"Esc / c / Enter / q", "关闭简报并返回主列表"},
 		}
@@ -391,6 +392,7 @@ func (m Model) renderHelpModal(width, height int) string {
 			{"↑ / ↓  或  j / k", "逐行上下滚动 Diff"},
 			{"u / d  或  PgUp / PgDn", "上下翻页"},
 			{"g / G", "跳到顶部 / 底部"},
+			{"w", "切换 Diff 长行自动换行（开 / 关）"},
 			{"y", "复制当前 commit 的 AI 摘要到剪贴板"},
 			{"r", "重新生成当前 commit 的 AI 总结"},
 			{"Esc / Enter / q", "关闭详情页，返回主列表"},
@@ -669,16 +671,21 @@ func (m Model) renderFullscreenDetail(width int) string {
 	if r != nil {
 		repoName = r.Name + " · "
 	}
+	wrapTag := "换行:关"
+	if m.detailWrap {
+		wrapTag = "换行:开"
+	}
 	scrollPct := int(m.detailViewport.ScrollPercent() * 100)
-	headerText := fmt.Sprintf(" Commit 详情 · %s%s  |  %s  |  %s  |  %d%%",
+	headerText := fmt.Sprintf(" Commit 详情 · %s%s  |  %s  |  %s  |  %s  |  %d%%",
 		repoName,
 		c.ShortHash,
 		c.Author,
 		c.Date.Format("2006-01-02 15:04:05"),
+		wrapTag,
 		scrollPct,
 	)
 
-	footer := "↑/↓ j/k 滚动 • u/d 翻页 • g/G 顶/底 • y 复制 • r 重总结 • ? 帮助 • Esc/Enter 返回"
+	footer := "↑/↓ j/k 滚动 • u/d 翻页 • g/G 顶/底 • w 换行 • y 复制 • r 重总结 • ? 帮助 • Esc/Enter 返回"
 	return strings.Join([]string{
 		headerStyle.Width(width).Render(headerText),
 		m.detailViewport.View(),
@@ -740,7 +747,11 @@ func (m Model) buildFullDetailContent() string {
 
 	if m.detailDiff.Diff != "" {
 		b.WriteString("\n" + sectionTitleStyle.Render("彩色 Diff:") + "\n")
-		b.WriteString(colorizeDiff(m.detailDiff.Diff) + "\n")
+		wrapW := 0
+		if m.detailWrap {
+			wrapW = max(20, m.detailViewport.Width-2)
+		}
+		b.WriteString(colorizeDiff(m.detailDiff.Diff, wrapW) + "\n")
 		if m.detailDiff.Truncated {
 			b.WriteString("\n" + badgeDimStyle.Render(fmt.Sprintf("（Diff 过长，已截断显示前 %d 字符 / 共 %d 字符）",
 				len([]rune(m.detailDiff.Diff)), m.detailDiff.OriginalLen)) + "\n")
@@ -752,25 +763,36 @@ func (m Model) buildFullDetailContent() string {
 	return b.String()
 }
 
-func colorizeDiff(diff string) string {
+func colorizeDiff(diff string, wrapWidth int) string {
 	lines := strings.Split(diff, "\n")
-	colored := make([]string, len(lines))
-	for i, line := range lines {
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		var style *lipgloss.Style
 		switch {
 		case strings.HasPrefix(line, "diff --git"),
 			strings.HasPrefix(line, "index "),
 			strings.HasPrefix(line, "--- "),
 			strings.HasPrefix(line, "+++ "):
-			colored[i] = diffHeaderStyle.Render(line)
+			style = &diffHeaderStyle
 		case strings.HasPrefix(line, "@@"):
-			colored[i] = diffHunkStyle.Render(line)
+			style = &diffHunkStyle
 		case strings.HasPrefix(line, "+"):
-			colored[i] = diffAddStyle.Render(line)
+			style = &diffAddStyle
 		case strings.HasPrefix(line, "-"):
-			colored[i] = diffDelStyle.Render(line)
-		default:
-			colored[i] = line
+			style = &diffDelStyle
+		}
+
+		segments := []string{line}
+		if wrapWidth > 0 {
+			segments = strings.Split(wrapText(line, wrapWidth), "\n")
+		}
+		for _, seg := range segments {
+			if style != nil {
+				out = append(out, style.Render(seg))
+			} else {
+				out = append(out, seg)
+			}
 		}
 	}
-	return strings.Join(colored, "\n")
+	return strings.Join(out, "\n")
 }

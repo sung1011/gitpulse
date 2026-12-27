@@ -121,3 +121,52 @@ func TestJSONStorePruneAndExport(t *testing.T) {
 		t.Fatalf("unexpected json payload: %+v", payload)
 	}
 }
+
+func TestExportMergedCommits(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().Truncate(time.Second)
+
+	items := []MergedExportItem{
+		{
+			RepoName:  "proto",
+			Commit:    git.Commit{Hash: "aaaa", ShortHash: "aaaa", Author: "Carol", Date: now, Subject: "feat: proto"},
+			Record:    Record{ChangeType: "feat", RiskLevel: "high", Brief: "修改协议结构", Model: "gemini-2.5-flash"},
+			HasRecord: true,
+		},
+		{
+			RepoName:  "server",
+			Commit:    git.Commit{Hash: "bbbb", ShortHash: "bbbb", Author: "Alice", Date: now.Add(-time.Minute), Subject: "fix: api"},
+			Record:    Record{ChangeType: "fix", RiskLevel: "low", Brief: "修复超时逻辑", Model: "gemini-2.5-flash"},
+			HasRecord: true,
+		},
+	}
+
+	mdPath := filepath.Join(dir, "all.md")
+	if err := ExportMergedCommits(mdPath, []string{"server", "proto"}, items); err != nil {
+		t.Fatalf("ExportMergedCommits md failed: %v", err)
+	}
+	mdBytes, err := os.ReadFile(mdPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mdStr := string(mdBytes)
+	if !strings.Contains(mdStr, "| Repo |") || !strings.Contains(mdStr, "`proto`") || !strings.Contains(mdStr, "修改协议结构") {
+		t.Fatalf("unexpected merged markdown:\n%s", mdStr)
+	}
+
+	jsonPath := filepath.Join(dir, "all.json")
+	if err := ExportMergedCommits(jsonPath, []string{"server", "proto"}, items); err != nil {
+		t.Fatalf("ExportMergedCommits json failed: %v", err)
+	}
+	jsonBytes, err := os.ReadFile(jsonPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var payload ExportPayload
+	if err := json.Unmarshal(jsonBytes, &payload); err != nil {
+		t.Fatalf("invalid merged json: %v", err)
+	}
+	if payload.Count != 2 || payload.Commits[0].Repo != "proto" || payload.Commits[1].Repo != "server" {
+		t.Fatalf("unexpected merged json payload: %+v", payload)
+	}
+}

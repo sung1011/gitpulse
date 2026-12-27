@@ -82,6 +82,26 @@ func TestRecentCommitsAndDiffAndWatcher(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for git watcher event after commit")
 	}
+
+	// Verify watcher also catches nested branch names like feat/nested/sub.
+	mustRun(t, dir, "git", "checkout", "-b", "feat/nested/sub")
+	select {
+	case <-w.Events():
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for git watcher event after nested branch checkout")
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\nfunc main() { println(2) }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, dir, "git", "add", "main.go")
+	mustRun(t, dir, "git", "commit", "-m", "feat: commit on nested branch")
+
+	select {
+	case <-w.Events():
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for git watcher event after commit on nested branch")
+	}
 }
 
 func mustRun(t *testing.T, dir, name string, args ...string) {

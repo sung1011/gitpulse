@@ -1,6 +1,8 @@
 package tui
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -419,5 +421,81 @@ func TestWrapTextAndAsyncRepoLoaded(t *testing.T) {
 	}
 	if st.LastViewedAt().IsZero() {
 		t.Fatal("expected LastViewedAt to be persisted on startup when no catchup is shown")
+	}
+}
+
+func TestP1CatchUpWaitRefreshAllExportAndDiffWrap(t *testing.T) {
+	now := time.Now()
+	prev := now.Add(-30 * time.Minute)
+	outPath := filepath.Join(t.TempDir(), "all-export.md")
+
+	m := NewModel(Options{
+		Repos: []RepoTarget{
+			{Name: "server", Root: "/tmp/server", IsPrimary: true},
+			{Name: "proto", Root: "/tmp/proto", IsPrimary: false},
+		},
+		PrevLastViewed: prev,
+		OutputFile:     outPath,
+		Summarizer:     &ai.MockClient{},
+		ModelName:      "mock-ai",
+		Limit:          20,
+	})
+	m.repos[0].Commits = []git.Commit{{Hash: "s1", ShortHash: "s1", Author: "Alice", Date: now.Add(-5 * time.Minute), Subject: "feat: server"}}
+	m.repos[0].Pending["s1"] = true
+	m.repos[0].Initialized = true
+	m.repos[1].Commits = []git.Commit{{Hash: "p1", ShortHash: "p1", Author: "Bob", Date: now.Add(-1 * time.Minute), Subject: "feat: proto"}}
+	m.repos[1].Records["p1"] = store.Record{CommitHash: "p1", ShortHash: "p1", ChangeType: "feat", RiskLevel: "high", Brief: "更新协议"}
+	m.repos[1].Initialized = true
+
+	// 1. Smart Catch-Up should wait while s1 is still Pending.
+	cmd := m.maybeAutoTriggerCatchUp()
+	if !m.autoCatchUpWaiting || m.catchUpMode || cmd == nil {
+		t.Fatalf("expected autoCatchUpWaiting=true while pending, waiting=%v mode=%v", m.autoCatchUpWaiting, m.catchUpMode)
+	}
+
+	// Once worker finishes s1, Catch-Up opens automatically with the fresh AI summary.
+	updated, cmd := m.Update(workerResultMsg{
+		RepoRoot:   "/tmp/server",
+		CommitHash: "s1",
+		Record:     store.Record{CommitHash: "s1", ShortHash: "s1", ChangeType: "feat", RiskLevel: "low", Brief: "新增服务端接口"},
+	})
+	m = updated.(Model)
+	if m.autoCatchUpWaiting || !m.catchUpMode || cmd == nil {
+		t.Fatalf("expected Catch-Up to launch once pending finishes, waiting=%v mode=%v", m.autoCatchUpWaiting, m.catchUpMode)
+	}
+	// Finish Catch-Up loading and test 'r' refresh inside Catch-Up modal.
+	updated, _ = m.Update(catchUpResultMsg{content: "简报 v1"})
+	m = updated.(Model)
+	updated, refreshCmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("r")})
+	m = updated.(Model)
+	if !m.catchUpLoading || refreshCmd == nil {
+		t.Fatalf("expected 'r' inside Catch-Up modal to trigger regeneration")
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
+	m = updated.(Model)
+
+	// 2. Switch to 0 All and press 'e' -> exports merged timeline with both repos.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("0")})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("e")})
+	m = updated.(Model)
+	data, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("expected merged export file at %s: %v", outPath, err)
+	}
+	if !strings.Contains(string(data), "`proto`") || !strings.Contains(string(data), "新增服务端接口") {
+		t.Fatalf("unexpected 0 All export content:\n%s", string(data))
+	}
+
+	// 3. Fullscreen detail view 'w' toggles Diff soft wrap.
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+	m = updated.(Model)
+	if !m.detailWrap {
+		t.Fatal("expected detailWrap=true by default")
+	}
+	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("w")})
+	m = updated.(Model)
+	if m.detailWrap || !strings.Contains(m.View(), "换行:关") {
+		t.Fatalf("expected 'w' to toggle detailWrap off, wrap=%v", m.detailWrap)
 	}
 }

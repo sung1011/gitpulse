@@ -1,15 +1,18 @@
 package git
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/fsnotify/fsnotify"
 )
 
-// Watcher monitors .git/logs/HEAD and .git/HEAD for commit, pull, merge, rebase, or checkout events.
+// Watcher monitors .git/logs/HEAD, .git/HEAD, packed-refs, and .git/refs/heads (recursively)
+// for commit, pull, merge, rebase, or checkout events.
 type Watcher struct {
 	fw       *fsnotify.Watcher
 	events   chan struct{}
@@ -18,7 +21,7 @@ type Watcher struct {
 	once     sync.Once
 }
 
-// NewWatcher starts watching gitDir for reflog and HEAD updates.
+// NewWatcher starts watching gitDir for reflog, HEAD, and branch ref updates.
 func NewWatcher(gitDir string, debounce time.Duration) (*Watcher, error) {
 	fw, err := fsnotify.NewWatcher()
 	if err != nil {
@@ -38,10 +41,9 @@ func NewWatcher(gitDir string, debounce time.Duration) (*Watcher, error) {
 	if info, err := os.Stat(logsDir); err == nil && info.IsDir() {
 		_ = fw.Add(logsDir)
 	}
+
 	refsHeadsDir := filepath.Join(gitDir, "refs", "heads")
-	if info, err := os.Stat(refsHeadsDir); err == nil && info.IsDir() {
-		_ = fw.Add(refsHeadsDir)
-	}
+	addDirRecursive(fw, refsHeadsDir)
 
 	w := &Watcher{
 		fw:       fw,
@@ -50,11 +52,27 @@ func NewWatcher(gitDir string, debounce time.Duration) (*Watcher, error) {
 		debounce: debounce,
 	}
 
-	go w.loop(gitDir, logsDir)
+	go w.loop(gitDir, logsDir, refsHeadsDir)
 	return w, nil
 }
 
-// Events returns a channel that emits whenever Git HEAD/reflog changes (debounced).
+func addDirRecursive(fw *fsnotify.Watcher, root string) {
+	info, err := os.Stat(root)
+	if err != nil || !info.IsDir() {
+		return
+	}
+	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			_ = fw.Add(path)
+		}
+		return nil
+	})
+}
+
+// Events returns a channel that emits whenever Git HEAD/reflog/branch refs change (debounced).
 func (w *Watcher) Events() <-chan struct{} {
 	return w.events
 }
@@ -69,7 +87,7 @@ func (w *Watcher) Close() error {
 	return err
 }
 
-func (w *Watcher) loop(gitDir, logsDir string) {
+func (w *Watcher) loop(gitDir, logsDir, refsHeadsDir string) {
 	var timer *time.Timer
 	var timerC <-chan time.Time
 
@@ -89,7 +107,9 @@ func (w *Watcher) loop(gitDir, logsDir string) {
 	}
 
 	headFile := filepath.Join(gitDir, "HEAD")
+	packedRefsFile := filepath.Join(gitDir, "packed-refs")
 	logHeadFile := filepath.Join(logsDir, "HEAD")
+	cleanRefsHeads := filepath.Clean(refsHeadsDir)
 
 	for {
 		select {
@@ -102,11 +122,16 @@ func (w *Watcher) loop(gitDir, logsDir string) {
 			if !ok {
 				return
 			}
-			// If .git/logs was just created (fresh repo's first commit), start watching it.
-			if ev.Name == logsDir && ev.Has(fsnotify.Create) {
-				_ = w.fw.Add(logsDir)
+			cleanName := filepath.Clean(ev.Name)
+			// Watch newly created .git/logs or nested branch folders (e.g. .git/refs/heads/feat/sub).
+			if ev.Has(fsnotify.Create) {
+				if cleanName == logsDir {
+					_ = w.fw.Add(logsDir)
+				} else if cleanName == cleanRefsHeads || isUnderDir(cleanName, cleanRefsHeads) {
+					addDirRecursive(w.fw, cleanName)
+				}
 			}
-			if isRelevantGitEvent(ev, headFile, logHeadFile, filepath.Join(gitDir, "refs", "heads")) {
+			if isRelevantGitEvent(ev, headFile, packedRefsFile, logHeadFile, cleanRefsHeads) {
 				resetTimer()
 			}
 		case _, ok := <-w.fw.Errors:
@@ -124,15 +149,20 @@ func (w *Watcher) loop(gitDir, logsDir string) {
 	}
 }
 
-func isRelevantGitEvent(ev fsnotify.Event, headFile, logHeadFile, refsHeadsDir string) bool {
+func isUnderDir(path, dir string) bool {
+	prefix := dir + string(filepath.Separator)
+	return strings.HasPrefix(path, prefix)
+}
+
+func isRelevantGitEvent(ev fsnotify.Event, headFile, packedRefsFile, logHeadFile, refsHeadsDir string) bool {
 	if ev.Op == fsnotify.Chmod {
 		return false
 	}
 	clean := filepath.Clean(ev.Name)
-	if clean == headFile || clean == logHeadFile {
+	if clean == headFile || clean == packedRefsFile || clean == logHeadFile {
 		return true
 	}
-	if filepath.Dir(clean) == refsHeadsDir {
+	if isUnderDir(clean, refsHeadsDir) {
 		return true
 	}
 	return false

@@ -99,6 +99,7 @@ type catchUpResultMsg struct {
 	content string
 	err     error
 }
+type catchUpReadyTimeoutMsg struct{}
 type workerResultMsg worker.Result
 type fullDiffLoadedMsg struct {
 	repoRoot string
@@ -128,14 +129,15 @@ type Model struct {
 	helpMode     bool
 
 	// Catch-Up briefing modal state.
-	catchUpMode     bool
-	catchUpLoading  bool
-	catchUpSince    time.Time
-	catchUpCount    int
-	catchUpContent  string
-	catchUpErr      string
-	catchUpViewport viewport.Model
-	autoCatchUpDone bool
+	catchUpMode        bool
+	catchUpLoading     bool
+	catchUpSince       time.Time
+	catchUpCount       int
+	catchUpContent     string
+	catchUpErr         string
+	catchUpViewport    viewport.Model
+	autoCatchUpDone    bool
+	autoCatchUpWaiting bool
 
 	// Fullscreen detail & colored diff viewport state.
 	detailMode     bool
@@ -144,6 +146,7 @@ type Model struct {
 	detailLoading  bool
 	detailDiff     git.CommitDiff
 	detailErr      string
+	detailWrap     bool
 	detailViewport viewport.Model
 
 	width     int
@@ -215,6 +218,7 @@ func NewModel(opts Options) Model {
 		repos:           repos,
 		activeIdx:       0,
 		firstParent:     opts.FirstParent,
+		detailWrap:      true,
 		searchInput:     ti,
 		detailViewport:  vp,
 		catchUpViewport: cvp,
@@ -487,6 +491,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case catchUpReadyTimeoutMsg:
+		if m.autoCatchUpWaiting {
+			m.autoCatchUpWaiting = false
+			commits := m.collectCatchUpCommits(m.opts.PrevLastViewed)
+			if len(commits) > 0 {
+				return m, m.startCatchUp(m.opts.PrevLastViewed, commits)
+			}
+		}
+		return m, nil
+
 	case catchUpResultMsg:
 		m.catchUpLoading = false
 		if msg.err != nil {
@@ -502,6 +516,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case workerResultMsg:
+		var cmds []tea.Cmd
 		repoIdx, r := m.findRepoByRoot(msg.RepoRoot)
 		if r != nil {
 			delete(r.Pending, msg.CommitHash)
@@ -533,7 +548,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.refreshDetailViewportContent()
 			}
 		}
-		return m, waitForWorker(m.opts.Pool)
+		if m.autoCatchUpWaiting && !m.hasPendingCatchUpCommits(m.opts.PrevLastViewed) {
+			m.autoCatchUpWaiting = false
+			commits := m.collectCatchUpCommits(m.opts.PrevLastViewed)
+			if len(commits) > 0 {
+				cmds = append(cmds, m.startCatchUp(m.opts.PrevLastViewed, commits))
+			}
+		}
+		cmds = append(cmds, waitForWorker(m.opts.Pool))
+		return m, tea.Batch(cmds...)
 
 	case fullDiffLoadedMsg:
 		r := m.repoAt(m.detailRepoIdx)
@@ -598,6 +621,21 @@ func (m Model) updateCatchUpKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "esc", "c", "q", "enter":
 		m.catchUpMode = false
 		return m, saveLastViewedCmd(m.opts.Store, time.Now())
+	case "r":
+		if m.catchUpLoading || m.opts.Summarizer == nil {
+			return m, nil
+		}
+		since := m.catchUpSince
+		if since.IsZero() {
+			since = time.Now().Add(-24 * time.Hour)
+		}
+		commits := m.collectCatchUpCommits(since)
+		if len(commits) == 0 {
+			m.statusMsg = "当前时间窗口内暂无提交可刷新"
+			m.statusErr = false
+			return m, nil
+		}
+		return m, m.startCatchUp(since, commits)
 	case "y":
 		if m.catchUpContent != "" {
 			if err := copyToClipboard(m.catchUpContent); err != nil {
@@ -681,6 +719,16 @@ func (m Model) updateDetailKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "esc", "q", "enter", "backspace":
 		m.detailMode = false
+		return m, nil
+	case "w":
+		m.detailWrap = !m.detailWrap
+		m.refreshDetailViewportContent()
+		if m.detailWrap {
+			m.statusMsg = "Diff 自动换行：开"
+		} else {
+			m.statusMsg = "Diff 自动换行：关"
+		}
+		m.statusErr = false
 		return m, nil
 	case "y":
 		m.copyCommit(m.detailRepoIdx, m.detailCommit)
@@ -875,6 +923,26 @@ func (m Model) updateListKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func catchUpWaitTimeoutCmd(d time.Duration) tea.Cmd {
+	return tea.Tick(d, func(time.Time) tea.Msg {
+		return catchUpReadyTimeoutMsg{}
+	})
+}
+
+func (m Model) hasPendingCatchUpCommits(since time.Time) bool {
+	if since.IsZero() {
+		return false
+	}
+	for _, r := range m.repos {
+		for _, c := range r.Commits {
+			if c.Date.After(since) && r.Pending[c.Hash] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (m *Model) maybeAutoTriggerCatchUp() tea.Cmd {
 	if m.autoCatchUpDone {
 		return nil
@@ -893,10 +961,18 @@ func (m *Model) maybeAutoTriggerCatchUp() tea.Cmd {
 	if len(commits) == 0 {
 		return saveLastViewedCmd(m.opts.Store, time.Now())
 	}
+	// If new commits are currently being summarized by AI, wait briefly (up to 6s) for richer Catch-Up summaries.
+	if m.hasPendingCatchUpCommits(m.opts.PrevLastViewed) {
+		m.autoCatchUpWaiting = true
+		m.statusMsg = fmt.Sprintf("检测到 %d 条新提交，正在等待 AI 摘要就绪后生成 Catch-Up 简报…（按 c 立即查看）", len(commits))
+		m.statusErr = false
+		return catchUpWaitTimeoutCmd(6 * time.Second)
+	}
 	return m.startCatchUp(m.opts.PrevLastViewed, commits)
 }
 
 func (m *Model) triggerManualCatchUp() tea.Cmd {
+	m.autoCatchUpWaiting = false
 	if m.opts.Summarizer == nil {
 		m.statusMsg = "AI 客户端未初始化，无法生成简报"
 		m.statusErr = true
@@ -1463,8 +1539,39 @@ func (m *Model) regenerateAll() {
 	m.statusErr = false
 }
 
+func (m Model) buildMergedExportItems() ([]string, []store.MergedExportItem) {
+	names := make([]string, len(m.repos))
+	for i, r := range m.repos {
+		names[i] = r.Name
+	}
+	visible := m.visibleItems()
+	items := make([]store.MergedExportItem, 0, len(visible))
+	for _, it := range visible {
+		r := m.repoAt(it.repoIdx)
+		if r == nil {
+			continue
+		}
+		rec, ok := r.Records[it.commit.Hash]
+		items = append(items, store.MergedExportItem{
+			RepoName:  r.Name,
+			Commit:    it.commit,
+			Record:    rec,
+			HasRecord: ok,
+		})
+	}
+	return names, items
+}
+
 func (m *Model) autoExportIfConfigured() {
-	if m.opts.OutputFile == "" || m.isAllTab() {
+	if m.opts.OutputFile == "" {
+		return
+	}
+	if m.isAllTab() {
+		names, items := m.buildMergedExportItems()
+		if len(items) == 0 {
+			return
+		}
+		_ = store.ExportMergedCommits(m.opts.OutputFile, names, items)
 		return
 	}
 	r := m.activeRepo()
@@ -1475,6 +1582,26 @@ func (m *Model) autoExportIfConfigured() {
 }
 
 func (m *Model) manualExport() {
+	if m.isAllTab() {
+		target := m.opts.OutputFile
+		if target == "" {
+			baseDir := "."
+			if len(m.repos) > 0 && m.repos[0].Root != "" {
+				baseDir = m.repos[0].Root
+			}
+			target = filepath.Join(baseDir, "gitpulse-all-summary.md")
+		}
+		names, items := m.buildMergedExportItems()
+		if err := store.ExportMergedCommits(target, names, items); err != nil {
+			m.statusMsg = fmt.Sprintf("导出跨仓时间轴失败: %v", err)
+			m.statusErr = true
+			return
+		}
+		m.statusMsg = fmt.Sprintf("已导出 0 All 跨仓时间轴到 %s", target)
+		m.statusErr = false
+		return
+	}
+
 	r := m.activeRepo()
 	if r == nil {
 		return

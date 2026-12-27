@@ -13,6 +13,7 @@ import (
 
 // ExportEntry represents a single commit in JSON exports.
 type ExportEntry struct {
+	Repo        string   `json:"repo,omitempty"`
 	Hash        string   `json:"hash"`
 	ShortHash   string   `json:"short_hash"`
 	Author      string   `json:"author"`
@@ -36,7 +37,15 @@ type ExportPayload struct {
 	Commits    []ExportEntry `json:"commits"`
 }
 
-// ExportCommits persists commits and their AI summaries atomically to a local Markdown or JSON file.
+// MergedExportItem represents a commit belonging to a named repository for cross-repo ("0 All") export.
+type MergedExportItem struct {
+	RepoName  string
+	Commit    git.Commit
+	Record    Record
+	HasRecord bool
+}
+
+// ExportCommits persists a single repository's commits and AI summaries atomically to Markdown or JSON.
 func ExportCommits(outPath, repoPath, branch string, commits []git.Commit, records map[string]Record) error {
 	if strings.TrimSpace(outPath) == "" {
 		return fmt.Errorf("output path is empty")
@@ -53,6 +62,30 @@ func ExportCommits(outPath, repoPath, branch string, commits []git.Commit, recor
 		return err
 	}
 
+	return writeFileAtomic(outPath, data)
+}
+
+// ExportMergedCommits persists the cross-repo ("0 All") merged timeline atomically to Markdown or JSON.
+func ExportMergedCommits(outPath string, repoNames []string, items []MergedExportItem) error {
+	if strings.TrimSpace(outPath) == "" {
+		return fmt.Errorf("output path is empty")
+	}
+
+	var data []byte
+	var err error
+	if strings.EqualFold(filepath.Ext(outPath), ".json") {
+		data, err = renderMergedJSON(repoNames, items)
+	} else {
+		data = []byte(renderMergedMarkdown(repoNames, items))
+	}
+	if err != nil {
+		return err
+	}
+
+	return writeFileAtomic(outPath, data)
+}
+
+func writeFileAtomic(outPath string, data []byte) error {
 	dir := filepath.Dir(outPath)
 	if dir != "" && dir != "." {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -81,26 +114,32 @@ func ExportCommits(outPath, repoPath, branch string, commits []git.Commit, recor
 	return nil
 }
 
+func buildExportEntry(repoName string, c git.Commit, rec Record, hasRec bool) ExportEntry {
+	entry := ExportEntry{
+		Repo:        repoName,
+		Hash:        c.Hash,
+		ShortHash:   c.ShortHash,
+		Author:      c.Author,
+		CommittedAt: c.Date.Format(time.RFC3339),
+		RawMessage:  c.RawMessage(),
+	}
+	if hasRec {
+		entry.ChangeType = rec.ChangeType
+		entry.RiskLevel = rec.RiskLevel
+		entry.RiskReason = rec.RiskReason
+		entry.Brief = rec.Brief
+		entry.Details = rec.Details
+		entry.FilesStat = rec.FilesStat
+		entry.Model = rec.Model
+	}
+	return entry
+}
+
 func renderJSON(repoPath, branch string, commits []git.Commit, records map[string]Record) ([]byte, error) {
 	entries := make([]ExportEntry, 0, len(commits))
 	for _, c := range commits {
-		entry := ExportEntry{
-			Hash:        c.Hash,
-			ShortHash:   c.ShortHash,
-			Author:      c.Author,
-			CommittedAt: c.Date.Format(time.RFC3339),
-			RawMessage:  c.RawMessage(),
-		}
-		if rec, ok := records[c.Hash]; ok {
-			entry.ChangeType = rec.ChangeType
-			entry.RiskLevel = rec.RiskLevel
-			entry.RiskReason = rec.RiskReason
-			entry.Brief = rec.Brief
-			entry.Details = rec.Details
-			entry.FilesStat = rec.FilesStat
-			entry.Model = rec.Model
-		}
-		entries = append(entries, entry)
+		rec, ok := records[c.Hash]
+		entries = append(entries, buildExportEntry("", c, rec, ok))
 	}
 	payload := ExportPayload{
 		Repository: repoPath,
@@ -110,6 +149,34 @@ func renderJSON(repoPath, branch string, commits []git.Commit, records map[strin
 		Commits:    entries,
 	}
 	return json.MarshalIndent(payload, "", "  ")
+}
+
+func renderMergedJSON(repoNames []string, items []MergedExportItem) ([]byte, error) {
+	entries := make([]ExportEntry, 0, len(items))
+	for _, it := range items {
+		entries = append(entries, buildExportEntry(it.RepoName, it.Commit, it.Record, it.HasRecord))
+	}
+	payload := ExportPayload{
+		Repository: "All (" + strings.Join(repoNames, ", ") + ")",
+		Branch:     "multi-repo",
+		ExportedAt: time.Now().Format(time.RFC3339),
+		Count:      len(entries),
+		Commits:    entries,
+	}
+	return json.MarshalIndent(payload, "", "  ")
+}
+
+func formatRiskMarkdown(risk string) string {
+	switch risk {
+	case "high":
+		return "⚠️ HIGH"
+	case "medium":
+		return "⚡ MED"
+	case "low":
+		return "low"
+	default:
+		return "-"
+	}
 }
 
 func renderMarkdown(repoPath, branch string, commits []git.Commit, records map[string]Record) string {
@@ -130,14 +197,7 @@ func renderMarkdown(repoPath, branch string, commits []git.Commit, records map[s
 			if rec.ChangeType != "" {
 				cType = "`" + rec.ChangeType + "`"
 			}
-			switch rec.RiskLevel {
-			case "high":
-				risk = "⚠️ HIGH"
-			case "medium":
-				risk = "⚡ MED"
-			case "low":
-				risk = "low"
-			}
+			risk = formatRiskMarkdown(rec.RiskLevel)
 		}
 		fmt.Fprintf(&b, "| %s | `%s` | %s | %s | %s | %s |\n",
 			c.Date.Format("2006-01-02 15:04"),
@@ -151,30 +211,78 @@ func renderMarkdown(repoPath, branch string, commits []git.Commit, records map[s
 
 	b.WriteString("\n---\n\n## Details\n\n")
 	for _, c := range commits {
-		fmt.Fprintf(&b, "### `%s` %s\n\n", c.ShortHash, c.Subject)
-		fmt.Fprintf(&b, "- **Author**: %s · **Date**: %s\n", c.Author, c.Date.Format("2006-01-02 15:04:05"))
-		if rec, ok := records[c.Hash]; ok {
-			if rec.ChangeType != "" || rec.RiskLevel != "" {
-				line := fmt.Sprintf("- **Type**: `%s` · **Risk**: `%s`", rec.ChangeType, rec.RiskLevel)
-				if rec.RiskReason != "" {
-					line += " (" + rec.RiskReason + ")"
-				}
-				b.WriteString(line + "\n")
-			}
-			if rec.Brief != "" {
-				fmt.Fprintf(&b, "- **AI Brief** (`%s`): %s\n", rec.Model, rec.Brief)
-			}
-			for _, d := range rec.Details {
-				fmt.Fprintf(&b, "  - %s\n", d)
-			}
-			if rec.FilesStat != "" {
-				fmt.Fprintf(&b, "\n```text\n%s\n```\n", rec.FilesStat)
-			}
-		}
-		b.WriteString("\n")
+		rec, hasRec := records[c.Hash]
+		appendMarkdownDetail(&b, "", c, rec, hasRec)
 	}
 
 	return b.String()
+}
+
+func renderMergedMarkdown(repoNames []string, items []MergedExportItem) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# GitPulse All-Repo Timeline (%d repos)\n\n", len(repoNames))
+	fmt.Fprintf(&b, "- **Repositories**: %s\n", strings.Join(repoNames, ", "))
+	fmt.Fprintf(&b, "- **Updated**: %s\n", time.Now().Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, "- **Commits**: %d\n\n", len(items))
+
+	b.WriteString("| Time | Repo | Hash | Type | Risk | Author | AI Summary |\n")
+	b.WriteString("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n")
+	for _, it := range items {
+		brief := "_(pending)_"
+		cType := "-"
+		risk := "-"
+		if it.HasRecord && it.Record.Brief != "" {
+			brief = escapeMarkdownCell(it.Record.Brief)
+			if it.Record.ChangeType != "" {
+				cType = "`" + it.Record.ChangeType + "`"
+			}
+			risk = formatRiskMarkdown(it.Record.RiskLevel)
+		}
+		fmt.Fprintf(&b, "| %s | `%s` | `%s` | %s | %s | %s | %s |\n",
+			it.Commit.Date.Format("2006-01-02 15:04"),
+			escapeMarkdownCell(it.RepoName),
+			it.Commit.ShortHash,
+			cType,
+			risk,
+			escapeMarkdownCell(it.Commit.Author),
+			brief,
+		)
+	}
+
+	b.WriteString("\n---\n\n## Details\n\n")
+	for _, it := range items {
+		appendMarkdownDetail(&b, it.RepoName, it.Commit, it.Record, it.HasRecord)
+	}
+
+	return b.String()
+}
+
+func appendMarkdownDetail(b *strings.Builder, repoName string, c git.Commit, rec Record, hasRec bool) {
+	if repoName != "" {
+		fmt.Fprintf(b, "### `[%s]` `%s` %s\n\n", repoName, c.ShortHash, c.Subject)
+	} else {
+		fmt.Fprintf(b, "### `%s` %s\n\n", c.ShortHash, c.Subject)
+	}
+	fmt.Fprintf(b, "- **Author**: %s · **Date**: %s\n", c.Author, c.Date.Format("2006-01-02 15:04:05"))
+	if hasRec {
+		if rec.ChangeType != "" || rec.RiskLevel != "" {
+			line := fmt.Sprintf("- **Type**: `%s` · **Risk**: `%s`", rec.ChangeType, rec.RiskLevel)
+			if rec.RiskReason != "" {
+				line += " (" + rec.RiskReason + ")"
+			}
+			b.WriteString(line + "\n")
+		}
+		if rec.Brief != "" {
+			fmt.Fprintf(b, "- **AI Brief** (`%s`): %s\n", rec.Model, rec.Brief)
+		}
+		for _, d := range rec.Details {
+			fmt.Fprintf(b, "  - %s\n", d)
+		}
+		if rec.FilesStat != "" {
+			fmt.Fprintf(b, "\n```text\n%s\n```\n", rec.FilesStat)
+		}
+	}
+	b.WriteString("\n")
 }
 
 func escapeMarkdownCell(s string) string {
